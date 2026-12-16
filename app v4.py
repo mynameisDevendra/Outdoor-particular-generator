@@ -2089,9 +2089,17 @@ def main():
     if "workspace_view" not in st.session_state:
         st.session_state["workspace_view"] = "01 · Schematic Workbench"
     if "dock_layout" not in st.session_state:
-        st.session_state["dock_layout"] = "Canvas Top / Data Below"
+        st.session_state["dock_layout"] = "Canvas Left / Inspector Right"
     if "canvas_zoom_lbl" not in st.session_state:
         st.session_state["canvas_zoom_lbl"] = "100%"
+    if "show_left_panel" not in st.session_state:
+        st.session_state["show_left_panel"] = True
+    if "show_editor_panel" not in st.session_state:
+        st.session_state["show_editor_panel"] = True
+    if "side_split_ratio" not in st.session_state:
+        st.session_state["side_split_ratio"] = "65 / 35"
+    if "stacked_editor_height" not in st.session_state:
+        st.session_state["stacked_editor_height"] = 280
 
     # Swiss Academic / Corporate Engineering Design System
     st.markdown(
@@ -2315,10 +2323,21 @@ def main():
         unsafe_allow_html=True,
     )
 
-    # Horizontal Command Strip directly beneath header (View Navigation Left | Quiet Export Controls Right)
+    # Horizontal Command Strip directly beneath header (Panel Toggle + View Nav | Quiet Export Controls)
     cmd_box = st.container(border=True)
     with cmd_box:
-        nav_col, exp_col = st.columns([2.5, 3.5], vertical_alignment="center")
+        tog_col, nav_col, exp_col = st.columns([0.85, 2.35, 3.3], vertical_alignment="center")
+        with tog_col:
+            panel_btn_lbl = "◀ Hide Panel" if st.session_state["show_left_panel"] else "▶ Options"
+            if st.button(
+                panel_btn_lbl,
+                width="stretch",
+                help="Collapse or expand the left options panel to give more space to the drawing preview and editor",
+                key="btn_toggle_left_panel",
+            ):
+                _commit_active_edits_to_base(selected_idx)
+                st.session_state["show_left_panel"] = not st.session_state["show_left_panel"]
+                st.rerun()
         with nav_col:
             view_choice = st.radio(
                 "Workspace View",
@@ -2446,287 +2465,383 @@ def main():
     warnings = validate_sequence(current_live_df, pins_per_row=pins_n, symbol_library=all_symbols)
 
     # =======================================================================
-    # 2. ORIGINAL 2-REGION BODY: Slim Left Structural Navigator (21%) | Main Stage (79%)
+    # 2. COLLAPSIBLE 2-REGION BODY: Optional Left Navigator | Full-Width Stage
     # =======================================================================
-    rail_col, stage_col = st.columns([0.78, 3.02], gap="medium")
+    def _fmt_row(rid: str) -> str:
+        if rid == "ALL":
+            return f"All Rows ({len(row_ids_present)})"
+        lo, hi, _ = per_row_info.get(rid, (0, 0, 0))
+        return f"Row {rid}  [{lo:02d}–{hi:02d}]"
+
+    row_options = ["ALL"] + row_ids_present
+    if st.session_state["active_row_id"] not in row_options:
+        st.session_state["active_row_id"] = "ALL"
+
+    if st.session_state["show_left_panel"]:
+        rail_col, stage_col = st.columns([0.70, 3.30], gap="medium")
+    else:
+        rail_col = None
+        stage_col = st.container()
 
     # -----------------------------------------------------------------------
-    # FAR-LEFT VERTICAL NAVIGATOR RAIL (Document Tree, Row Index, Telemetry, Import)
+    # COLLAPSIBLE FAR-LEFT VERTICAL NAVIGATOR RAIL
     # -----------------------------------------------------------------------
-    with rail_col:
-        with st.container(border=True):
-            # --- I. Workbook Input (Collapsible) ---
-            st.markdown('<div class="nav-eyebrow">I. Workbook Source</div>', unsafe_allow_html=True)
-            uploaded_files = st.file_uploader(
-                "Import .xlsx / .txt / .zip",
-                type=["xlsx", "txt", "zip"],
-                accept_multiple_files=True,
-                label_visibility="collapsed",
-                help="Upload an Excel workbook (.xlsx), plain-text (.txt), or batch .zip.",
-            )
-            if uploaded_files:
-                sig = compute_upload_signature(uploaded_files)
-                if sig != st.session_state["last_upload_sig"]:
-                    parsed_sheets, parsed_alts = parse_uploaded_batch(uploaded_files)
-                    if parsed_sheets:
-                        _load_sheets_into_state(parsed_sheets, parsed_alts)
-                        st.session_state["last_upload_sig"] = sig
-                        st.session_state["active_row_id"] = "ALL"
-                        st.toast(f"Imported {len(parsed_sheets)} sheet(s).", icon="✅")
+    if rail_col is not None:
+        with rail_col:
+            with st.container(border=True):
+                # --- I. Workbook Input ---
+                st.markdown('<div class="nav-eyebrow">I. Workbook Source</div>', unsafe_allow_html=True)
+                uploaded_files = st.file_uploader(
+                    "Import .xlsx / .txt / .zip",
+                    type=["xlsx", "txt", "zip"],
+                    accept_multiple_files=True,
+                    label_visibility="collapsed",
+                    help="Upload an Excel workbook (.xlsx), plain-text (.txt), or batch .zip.",
+                )
+                if uploaded_files:
+                    sig = compute_upload_signature(uploaded_files)
+                    if sig != st.session_state["last_upload_sig"]:
+                        parsed_sheets, parsed_alts = parse_uploaded_batch(uploaded_files)
+                        if parsed_sheets:
+                            _load_sheets_into_state(parsed_sheets, parsed_alts)
+                            st.session_state["last_upload_sig"] = sig
+                            st.session_state["active_row_id"] = "ALL"
+                            st.toast(f"Imported {len(parsed_sheets)} sheet(s).", icon="✅")
+                            st.rerun()
+                    if st.button("Reload Original File", width="stretch"):
+                        st.session_state["last_upload_sig"] = None
                         st.rerun()
-                if st.button("Reload Original File", width="stretch"):
+                else:
                     st.session_state["last_upload_sig"] = None
-                    st.rerun()
-            else:
-                st.session_state["last_upload_sig"] = None
 
-            st.markdown('<div class="nav-eyebrow" style="margin-top:12px;">II. Booklet Sheets</div>', unsafe_allow_html=True)
-            sheet_labels = [
-                f"SH-{m.get('SHEET', f'{i+1:03d}')} · {m.get('STATION', '')[:12]}"
-                for i, (m, _) in enumerate(st.session_state["sheets"])
-            ]
-            new_sel = st.radio(
-                "Sheets",
-                options=list(range(len(sheet_labels))),
-                index=selected_idx,
-                format_func=lambda i: sheet_labels[i],
-                label_visibility="collapsed",
-                key="rail_sheet_radio",
-            )
-            if new_sel != selected_idx:
-                _commit_sheet_edits_on_switch(new_sel)
-                st.session_state["selected_sheet_idx"] = new_sel
-                st.session_state["active_row_id"] = "ALL"
-                st.rerun()
-
-            sc1, sc2 = st.columns(2)
-            with sc1:
-                if st.button("+ Sheet", width="stretch"):
-                    _add_new_sheet()
-                    st.rerun()
-            with sc2:
-                if st.button("Clone", width="stretch"):
-                    _duplicate_current_sheet(selected_idx)
-                    st.rerun()
-
-            # --- III. Rack Row Index ---
-            st.markdown('<div class="nav-eyebrow" style="margin-top:12px;">III. Rack Row Index</div>', unsafe_allow_html=True)
-            row_options = ["ALL"] + row_ids_present
-            if st.session_state["active_row_id"] not in row_options:
-                st.session_state["active_row_id"] = "ALL"
-
-            def _fmt_row(rid: str) -> str:
-                if rid == "ALL":
-                    return f"All Rows ({len(row_ids_present)})"
-                lo, hi, _ = per_row_info.get(rid, (0, 0, 0))
-                return f"Row {rid}  [{lo:02d}–{hi:02d}]"
-
-            picked_row = st.selectbox(
-                "Focus Row",
-                options=row_options,
-                index=row_options.index(st.session_state["active_row_id"]),
-                format_func=_fmt_row,
-                label_visibility="collapsed",
-                key=f"rail_row_sel_{ver}_{selected_idx}",
-            )
-            if picked_row != st.session_state["prev_row_filter"]:
-                _commit_active_edits_to_base(selected_idx)
-                st.session_state["prev_row_filter"] = picked_row
-            st.session_state["active_row_id"] = picked_row
-
-            rr1, rr2, rr3, rr4 = st.columns(4)
-            is_specific_row = picked_row != "ALL" and picked_row in row_ids_present
-            with rr1:
-                if st.button("+Row", width="stretch", help="Append a new physical rack row"):
-                    new_rid = _next_row_label(row_ids_present)
-                    seed = pd.DataFrame([{
-                        "RowID": new_rid, "Start": 1, "End": 2, "Function": "SP",
-                        "GroupHeader": "", "Looped": False, "CableDetail": "", "Symbol": ""
-                    }])
-                    updated = pd.concat([current_live_df, seed], ignore_index=True)
-                    _commit_df_mutation(selected_idx, meta, updated)
-                    st.session_state["active_row_id"] = new_rid
-                    st.rerun()
-            with rr2:
-                if st.button("↑", width="stretch", disabled=not is_specific_row, help="Move selected row up"):
-                    reordered = _reorder_row_id(current_live_df, picked_row, -1)
-                    _commit_df_mutation(selected_idx, meta, reordered)
-                    st.rerun()
-            with rr3:
-                if st.button("↓", width="stretch", disabled=not is_specific_row, help="Move selected row down"):
-                    reordered = _reorder_row_id(current_live_df, picked_row, +1)
-                    _commit_df_mutation(selected_idx, meta, reordered)
-                    st.rerun()
-            with rr4:
-                if st.button("×", width="stretch", disabled=not is_specific_row, help="Delete selected row"):
-                    kept = normalize_editor_df(current_live_df)
-                    kept = kept[kept["RowID"] != picked_row].reset_index(drop=True)
-                    _commit_df_mutation(selected_idx, meta, kept)
+                st.markdown('<div class="nav-eyebrow" style="margin-top:12px;">II. Booklet Sheets</div>', unsafe_allow_html=True)
+                sheet_labels = [
+                    f"SH-{m.get('SHEET', f'{i+1:03d}')} · {m.get('STATION', '')[:12]}"
+                    for i, (m, _) in enumerate(st.session_state["sheets"])
+                ]
+                new_sel = st.radio(
+                    "Sheets",
+                    options=list(range(len(sheet_labels))),
+                    index=selected_idx,
+                    format_func=lambda i: sheet_labels[i],
+                    label_visibility="collapsed",
+                    key="rail_sheet_radio",
+                )
+                if new_sel != selected_idx:
+                    _commit_sheet_edits_on_switch(new_sel)
+                    st.session_state["selected_sheet_idx"] = new_sel
                     st.session_state["active_row_id"] = "ALL"
                     st.rerun()
 
-            # --- IV. Verification Telemetry ---
-            st.markdown('<div class="nav-eyebrow" style="margin-top:12px;">IV. Diagnostics</div>', unsafe_allow_html=True)
-            warn_cls = "tele-ok" if not warnings else "tele-warn"
-            warn_txt = "0 OK" if not warnings else f"{len(warnings)} WARN"
-            st.markdown(
-                f"""
-                <div class="telemetry-grid">
-                    <div class="tele-card"><div class="tele-k">Rows</div><div class="tele-v">{row_count}</div></div>
-                    <div class="tele-card"><div class="tele-k">Active Pins</div><div class="tele-v">{active_pin_count}</div></div>
-                    <div class="tele-card"><div class="tele-k">Circuits</div><div class="tele-v">{circuit_count}</div></div>
-                    <div class="tele-card"><div class="tele-k">Integrity</div><div class="tele-v {warn_cls}">{warn_txt}</div></div>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
+                sc1, sc2 = st.columns(2)
+                with sc1:
+                    if st.button("+ Sheet", width="stretch"):
+                        _add_new_sheet()
+                        st.rerun()
+                with sc2:
+                    if st.button("Clone", width="stretch"):
+                        _duplicate_current_sheet(selected_idx)
+                        st.rerun()
 
-            # --- V. Drafting Preferences (Collapsible) ---
-            with st.expander("Drafting & Viewport", expanded=False):
-                st.session_state["dock_layout"] = st.radio(
-                    "Workbench Arrangement",
-                    options=["Canvas Top / Data Below", "Canvas Left / Inspector Right"],
-                    index=0 if st.session_state["dock_layout"].startswith("Canvas Top") else 1,
+                # --- III. Rack Row Index ---
+                st.markdown('<div class="nav-eyebrow" style="margin-top:12px;">III. Rack Row Index</div>', unsafe_allow_html=True)
+                picked_row = st.selectbox(
+                    "Focus Row",
+                    options=row_options,
+                    index=row_options.index(st.session_state["active_row_id"]),
+                    format_func=_fmt_row,
+                    label_visibility="collapsed",
+                    key=f"rail_row_sel_{ver}_{selected_idx}",
                 )
-                st.session_state["show_preview"] = st.toggle(
-                    "Live A3 Preview", value=st.session_state["show_preview"]
+                if picked_row != st.session_state["prev_row_filter"]:
+                    _commit_active_edits_to_base(selected_idx)
+                    st.session_state["prev_row_filter"] = picked_row
+                st.session_state["active_row_id"] = picked_row
+
+                rr1, rr2, rr3, rr4 = st.columns(4)
+                is_specific_row = picked_row != "ALL" and picked_row in row_ids_present
+                with rr1:
+                    if st.button("+Row", width="stretch", help="Append a new physical rack row"):
+                        new_rid = _next_row_label(row_ids_present)
+                        seed = pd.DataFrame([{
+                            "RowID": new_rid, "Start": 1, "End": 2, "Function": "SP",
+                            "GroupHeader": "", "Looped": False, "CableDetail": "", "Symbol": ""
+                        }])
+                        updated = pd.concat([current_live_df, seed], ignore_index=True)
+                        _commit_df_mutation(selected_idx, meta, updated)
+                        st.session_state["active_row_id"] = new_rid
+                        st.rerun()
+                with rr2:
+                    if st.button("↑", width="stretch", disabled=not is_specific_row, help="Move selected row up"):
+                        reordered = _reorder_row_id(current_live_df, picked_row, -1)
+                        _commit_df_mutation(selected_idx, meta, reordered)
+                        st.rerun()
+                with rr3:
+                    if st.button("↓", width="stretch", disabled=not is_specific_row, help="Move selected row down"):
+                        reordered = _reorder_row_id(current_live_df, picked_row, +1)
+                        _commit_df_mutation(selected_idx, meta, reordered)
+                        st.rerun()
+                with rr4:
+                    if st.button("×", width="stretch", disabled=not is_specific_row, help="Delete selected row"):
+                        kept = normalize_editor_df(current_live_df)
+                        kept = kept[kept["RowID"] != picked_row].reset_index(drop=True)
+                        _commit_df_mutation(selected_idx, meta, kept)
+                        st.session_state["active_row_id"] = "ALL"
+                        st.rerun()
+
+                # --- IV. Verification Telemetry ---
+                st.markdown('<div class="nav-eyebrow" style="margin-top:12px;">IV. Diagnostics</div>', unsafe_allow_html=True)
+                warn_cls = "tele-ok" if not warnings else "tele-warn"
+                warn_txt = "0 OK" if not warnings else f"{len(warnings)} WARN"
+                st.markdown(
+                    f"""
+                    <div class="telemetry-grid">
+                        <div class="tele-card"><div class="tele-k">Rows</div><div class="tele-v">{row_count}</div></div>
+                        <div class="tele-card"><div class="tele-k">Active Pins</div><div class="tele-v">{active_pin_count}</div></div>
+                        <div class="tele-card"><div class="tele-k">Circuits</div><div class="tele-v">{circuit_count}</div></div>
+                        <div class="tele-card"><div class="tele-k">Integrity</div><div class="tele-v {warn_cls}">{warn_txt}</div></div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
                 )
-                st.session_state["preview_quality"] = st.selectbox(
-                    "Render Density",
-                    options=["Standard (Fast)", "High Detail (Crisp)"],
-                    index=0 if st.session_state["preview_quality"].startswith("Standard") else 1,
-                )
-                place_opts = ["Replace ARA Pins", "Above Terminal Bracket"]
-                chosen_p = st.selectbox(
-                    "Special Symbol Mode",
-                    options=place_opts,
-                    index=0 if st.session_state["symbol_placement"] == "replace" else 1,
-                )
-                st.session_state["symbol_placement"] = "replace" if chosen_p.startswith("Replace") else "above"
+
+                # --- V. Drafting Preferences (Collapsible) ---
+                with st.expander("Drafting & Viewport", expanded=False):
+                    st.session_state["preview_quality"] = st.selectbox(
+                        "Render Density",
+                        options=["Standard (Fast)", "High Detail (Crisp)"],
+                        index=0 if st.session_state["preview_quality"].startswith("Standard") else 1,
+                        key="rail_quality_sel",
+                    )
+                    place_opts = ["Replace ARA Pins", "Above Terminal Bracket"]
+                    chosen_p = st.selectbox(
+                        "Special Symbol Mode",
+                        options=place_opts,
+                        index=0 if st.session_state["symbol_placement"] == "replace" else 1,
+                        key="rail_sym_place_sel",
+                    )
+                    st.session_state["symbol_placement"] = "replace" if chosen_p.startswith("Replace") else "above"
 
     # -----------------------------------------------------------------------
-    # MAIN CENTER-RIGHT WORKSPACE STAGE
+    # MAIN WORKSPACE STAGE (Expands to 100% width when Left Panel is collapsed)
     # -----------------------------------------------------------------------
     with stage_col:
         active_view = st.session_state["workspace_view"]
 
         # ===================================================================
-        # VIEW 01: SCHEMATIC WORKBENCH (Canvas-First + Collapsible Data Grid)
+        # VIEW 01: SCHEMATIC WORKBENCH (Adaptive Split & Collapsible Editor)
         # ===================================================================
         if active_view == "01 · Schematic Workbench":
+            # Compact single-row Space & Layout Strip (always lets user balance Preview vs Editor)
+            with st.container(border=True):
+                if not st.session_state["show_left_panel"]:
+                    # Include compact Sheet + Row quick-selectors when left rail is collapsed
+                    w_sh, w_rw, w_lay, w_adj, w_ed, w_pr = st.columns(
+                        [1.15, 1.15, 1.45, 1.15, 0.85, 0.85], vertical_alignment="center"
+                    )
+                    with w_sh:
+                        sh_opts = [
+                            f"SH-{m.get('SHEET', f'{i+1:03d}')} · {m.get('STATION', '')[:9]}"
+                            for i, (m, _) in enumerate(st.session_state["sheets"])
+                        ]
+                        c_sh = st.selectbox(
+                            "Sheet",
+                            options=list(range(len(sh_opts))),
+                            index=selected_idx,
+                            format_func=lambda i: sh_opts[i],
+                            label_visibility="collapsed",
+                            key="mini_sheet_sel",
+                        )
+                        if c_sh != selected_idx:
+                            _commit_sheet_edits_on_switch(c_sh)
+                            st.session_state["selected_sheet_idx"] = c_sh
+                            st.session_state["active_row_id"] = "ALL"
+                            st.rerun()
+                    with w_rw:
+                        c_rw = st.selectbox(
+                            "Row",
+                            options=row_options,
+                            index=row_options.index(st.session_state["active_row_id"]),
+                            format_func=_fmt_row,
+                            label_visibility="collapsed",
+                            key=f"mini_row_sel_{ver}_{selected_idx}",
+                        )
+                        if c_rw != st.session_state["prev_row_filter"]:
+                            _commit_active_edits_to_base(selected_idx)
+                            st.session_state["prev_row_filter"] = c_rw
+                        st.session_state["active_row_id"] = c_rw
+                else:
+                    w_lay, w_adj, w_ed, w_pr = st.columns(
+                        [1.8, 1.35, 0.95, 0.95], vertical_alignment="center"
+                    )
+
+                with w_lay:
+                    lay_choice = st.selectbox(
+                        "Layout",
+                        options=["Canvas Left / Inspector Right", "Canvas Top / Data Below"],
+                        index=0 if st.session_state["dock_layout"].startswith("Canvas Left") else 1,
+                        label_visibility="collapsed",
+                        key="stage_layout_sel",
+                    )
+                    st.session_state["dock_layout"] = lay_choice
+
+                with w_adj:
+                    if st.session_state["dock_layout"].startswith("Canvas Left"):
+                        split_opts = ["55 / 45", "65 / 35", "72 / 28", "50 / 50"]
+                        cur_sp = st.session_state["side_split_ratio"]
+                        st.session_state["side_split_ratio"] = st.selectbox(
+                            "Split Ratio",
+                            options=split_opts,
+                            index=split_opts.index(cur_sp) if cur_sp in split_opts else 1,
+                            format_func=lambda s: f"Split {s}",
+                            label_visibility="collapsed",
+                            key="stage_split_sel",
+                        )
+                    else:
+                        h_opts = [220, 280, 380, 500]
+                        cur_h = st.session_state["stacked_editor_height"]
+                        st.session_state["stacked_editor_height"] = st.selectbox(
+                            "Editor Height",
+                            options=h_opts,
+                            index=h_opts.index(cur_h) if cur_h in h_opts else 1,
+                            format_func=lambda h: f"Editor {h}px",
+                            label_visibility="collapsed",
+                            key="stage_height_sel",
+                        )
+
+                with w_ed:
+                    st.session_state["show_editor_panel"] = st.toggle(
+                        "Editor",
+                        value=st.session_state["show_editor_panel"],
+                        key="stage_editor_toggle",
+                        help="Hide the terminal table temporarily to inspect the A3 drawing at full width/height",
+                    )
+                with w_pr:
+                    st.session_state["show_preview"] = st.toggle(
+                        "Preview",
+                        value=st.session_state["show_preview"],
+                        key="stage_preview_toggle",
+                        help="Pause live A3 preview during rapid bulk table edits",
+                    )
+
             is_right_inspector = (
                 st.session_state["dock_layout"].startswith("Canvas Left")
                 and st.session_state["show_preview"]
+                and st.session_state["show_editor_panel"]
             )
 
             if is_right_inspector:
-                canvas_zone, data_zone = st.columns([1.65, 1.05], gap="medium")
+                left_w, right_w = [int(x.strip()) for x in st.session_state["side_split_ratio"].split("/")]
+                canvas_zone, data_zone = st.columns([left_w, right_w], gap="medium")
             else:
-                canvas_zone = st.container()
-                data_zone = st.container()
+                canvas_zone = st.container() if st.session_state["show_preview"] else None
+                data_zone = st.container() if st.session_state["show_editor_panel"] else None
 
-            # --- A. Data & Circuit Editor Zone (Evaluated first in memory or synced cleanly) ---
-            with data_zone:
-                with st.container(border=True):
-                    hdr_l, hdr_r = st.columns([2.2, 1.3], vertical_alignment="center")
-                    with hdr_l:
-                        focus_tag = (
-                            f"Row {st.session_state['active_row_id']}"
+            # --- A. Data & Circuit Editor Zone (runs first so live edits appear in preview on same rerun) ---
+            if data_zone is not None:
+                with data_zone:
+                    with st.container(border=True):
+                        hdr_l, hdr_r = st.columns([2.2, 1.3], vertical_alignment="center")
+                        with hdr_l:
+                            focus_tag = (
+                                f"Row {st.session_state['active_row_id']}"
+                                if st.session_state["active_row_id"] != "ALL"
+                                else "All Physical Rows"
+                            )
+                            st.markdown(f"**Terminal Schedule Matrix** &nbsp; `{focus_tag}`")
+                        with hdr_r:
+                            st.caption("Edit any cell — A3 updates live.")
+
+                        default_row_for_add = (
+                            st.session_state["active_row_id"]
                             if st.session_state["active_row_id"] != "ALL"
-                            else "All Physical Rows"
+                            else (row_ids_present[0] if row_ids_present else "A")
                         )
-                        st.markdown(f"**Terminal Schedule Matrix** &nbsp; `{focus_tag}`")
-                    with hdr_r:
-                        st.caption("Edit any cell below — A3 schematic updates live.")
+                        with st.expander("Quick-Add Circuit / Special Symbol Entry", expanded=False):
+                            qa1, qa2, qa3, qa4, qa5 = st.columns([0.7, 0.75, 0.75, 1.5, 1.3])
+                            q_row = qa1.text_input("Row", value=default_row_for_add, key=f"qa_r_{ver}")
+                            q_s = qa2.number_input("Start", min_value=1, max_value=99, value=31, step=1, key=f"qa_s_{ver}")
+                            q_e = qa3.number_input("End", min_value=1, max_value=99, value=32, step=1, key=f"qa_e_{ver}")
+                            q_fn = qa4.text_input("Function (\\n for 2 lines)", placeholder="e.g., CHARGER 24V", key=f"qa_f_{ver}")
+                            q_gh = qa5.text_input("Group Header", placeholder="Optional super-heading", key=f"qa_g_{ver}")
 
-                    # Collapsible Inline Quick-Assign Bar (Horizontal, spacious)
-                    default_row_for_add = (
-                        st.session_state["active_row_id"]
-                        if st.session_state["active_row_id"] != "ALL"
-                        else (row_ids_present[0] if row_ids_present else "A")
-                    )
-                    with st.expander("Quick-Add Circuit / Special Symbol Entry", expanded=False):
-                        qa1, qa2, qa3, qa4, qa5 = st.columns([0.7, 0.75, 0.75, 1.5, 1.3])
-                        q_row = qa1.text_input("Row", value=default_row_for_add, key=f"qa_r_{ver}")
-                        q_s = qa2.number_input("Start", min_value=1, max_value=99, value=31, step=1, key=f"qa_s_{ver}")
-                        q_e = qa3.number_input("End", min_value=1, max_value=99, value=32, step=1, key=f"qa_e_{ver}")
-                        q_fn = qa4.text_input("Function (\\n for 2 lines)", placeholder="e.g., CHARGER 24V", key=f"qa_f_{ver}")
-                        q_gh = qa5.text_input("Group Header", placeholder="Optional super-heading", key=f"qa_g_{ver}")
+                            qb1, qb2, qb3, qb4 = st.columns([1.1, 0.7, 2.2, 1.0], vertical_alignment="bottom")
+                            q_sym = qb1.selectbox("Symbol", options=[""] + all_symbol_keys, key=f"qa_sym_{ver}")
+                            q_lp = qb2.checkbox("Looped", value=False, key=f"qa_lp_{ver}")
+                            q_cb = qb3.text_input("Bottom Cable Detail", placeholder='e.g., 1X30C TO TLBI CUP BOARD', key=f"qa_cb_{ver}")
+                            with qb4:
+                                if st.button("Insert Entry", type="primary", width="stretch"):
+                                    norm_cur = normalize_editor_df(current_live_df)
+                                    r_clean = q_row.strip() or "A"
+                                    mask_same = (
+                                        (norm_cur["RowID"] == r_clean)
+                                        & (norm_cur["Start"] == int(q_s))
+                                        & (norm_cur["End"] == int(q_e))
+                                    )
+                                    new_rec = pd.DataFrame([{
+                                        "RowID": r_clean,
+                                        "Start": int(q_s),
+                                        "End": int(q_e),
+                                        "Function": q_fn.strip().replace("\\n", "\n"),
+                                        "GroupHeader": q_gh.strip().replace("\\n", "\n"),
+                                        "Looped": bool(q_lp),
+                                        "CableDetail": q_cb.strip(),
+                                        "Symbol": q_sym.strip().upper(),
+                                    }])
+                                    updated = pd.concat([norm_cur[~mask_same], new_rec], ignore_index=True)
+                                    _commit_df_mutation(selected_idx, meta, updated)
+                                    st.rerun()
 
-                        qb1, qb2, qb3, qb4 = st.columns([1.1, 0.7, 2.2, 1.0], vertical_alignment="bottom")
-                        q_sym = qb1.selectbox("Symbol", options=[""] + all_symbol_keys, key=f"qa_sym_{ver}")
-                        q_lp = qb2.checkbox("Looped", value=False, key=f"qa_lp_{ver}")
-                        q_cb = qb3.text_input("Bottom Cable Detail", placeholder='e.g., 1X30C TO TLBI CUP BOARD', key=f"qa_cb_{ver}")
-                        with qb4:
-                            if st.button("Insert Entry", type="primary", width="stretch"):
-                                norm_cur = normalize_editor_df(current_live_df)
-                                r_clean = q_row.strip() or "A"
-                                mask_same = (
-                                    (norm_cur["RowID"] == r_clean)
-                                    & (norm_cur["Start"] == int(q_s))
-                                    & (norm_cur["End"] == int(q_e))
-                                )
-                                new_rec = pd.DataFrame([{
-                                    "RowID": r_clean,
-                                    "Start": int(q_s),
-                                    "End": int(q_e),
-                                    "Function": q_fn.strip().replace("\\n", "\n"),
-                                    "GroupHeader": q_gh.strip().replace("\\n", "\n"),
-                                    "Looped": bool(q_lp),
-                                    "CableDetail": q_cb.strip(),
-                                    "Symbol": q_sym.strip().upper(),
-                                }])
-                                updated = pd.concat([norm_cur[~mask_same], new_rec], ignore_index=True)
-                                _commit_df_mutation(selected_idx, meta, updated)
-                                st.rerun()
+                        sym_hint = ", ".join(all_symbol_keys[:8]) if all_symbol_keys else "CHARGER, CHOKE"
+                        editor_col_config = {
+                            "RowID": st.column_config.TextColumn("Row", width="small"),
+                            "Start": st.column_config.NumberColumn("Start", min_value=1, max_value=99, step=1, format="%d", width="small"),
+                            "End": st.column_config.NumberColumn("End", min_value=1, max_value=99, step=1, format="%d", width="small"),
+                            "Function": st.column_config.TextColumn("Function", width="medium"),
+                            "GroupHeader": st.column_config.TextColumn("Group Header", width="medium"),
+                            "Looped": st.column_config.CheckboxColumn("Loop", default=False, width="small"),
+                            "CableDetail": st.column_config.TextColumn("Cable Detail", width="large"),
+                            "Symbol": st.column_config.TextColumn("Symbol", help=f"Available: {sym_hint}", width="small"),
+                        }
 
-                    sym_hint = ", ".join(all_symbol_keys[:8]) if all_symbol_keys else "CHARGER, CHOKE"
-                    editor_col_config = {
-                        "RowID": st.column_config.TextColumn("Row", width="small"),
-                        "Start": st.column_config.NumberColumn("Start", min_value=1, max_value=99, step=1, format="%d", width="small"),
-                        "End": st.column_config.NumberColumn("End", min_value=1, max_value=99, step=1, format="%d", width="small"),
-                        "Function": st.column_config.TextColumn("Function", width="medium"),
-                        "GroupHeader": st.column_config.TextColumn("Group Header", width="medium"),
-                        "Looped": st.column_config.CheckboxColumn("Loop", default=False, width="small"),
-                        "CableDetail": st.column_config.TextColumn("Cable Detail", width="large"),
-                        "Symbol": st.column_config.TextColumn("Symbol", help=f"Available: {sym_hint}", width="small"),
-                    }
+                        _, refreshed_base_df = st.session_state["base_sheets"][selected_idx]
+                        active_filter = st.session_state["active_row_id"]
+                        if active_filter != "ALL":
+                            editor_input_df = refreshed_base_df[
+                                refreshed_base_df["RowID"] == active_filter
+                            ].reset_index(drop=True)
+                        else:
+                            editor_input_df = refreshed_base_df
 
-                    # Refresh baseline in case switching rows just committed pending edits
-                    _, refreshed_base_df = st.session_state["base_sheets"][selected_idx]
-                    active_filter = st.session_state["active_row_id"]
-                    if active_filter != "ALL":
-                        editor_input_df = refreshed_base_df[
-                            refreshed_base_df["RowID"] == active_filter
-                        ].reset_index(drop=True)
-                    else:
-                        editor_input_df = refreshed_base_df
+                        ed_height = (
+                            560
+                            if is_right_inspector
+                            else (540 if not st.session_state["show_preview"] else int(st.session_state["stacked_editor_height"]))
+                        )
+                        edited_view_df = st.data_editor(
+                            editor_input_df,
+                            num_rows="dynamic",
+                            width="stretch",
+                            height=ed_height,
+                            column_config=editor_col_config,
+                            key=f"editor_{ver}_{selected_idx}_{active_filter}",
+                        )
+                        if active_filter != "ALL":
+                            edited_df = _merge_row_edits(refreshed_base_df, active_filter, edited_view_df)
+                        else:
+                            edited_df = normalize_editor_df(edited_view_df)
+                        st.session_state["sheets"][selected_idx] = (meta, edited_df)
 
-                    edited_view_df = st.data_editor(
-                        editor_input_df,
-                        num_rows="dynamic",
-                        width="stretch",
-                        height=540 if is_right_inspector else 300,
-                        column_config=editor_col_config,
-                        key=f"editor_{ver}_{selected_idx}_{active_filter}",
-                    )
-                    if active_filter != "ALL":
-                        edited_df = _merge_row_edits(refreshed_base_df, active_filter, edited_view_df)
-                    else:
-                        edited_df = normalize_editor_df(edited_view_df)
-                    st.session_state["sheets"][selected_idx] = (meta, edited_df)
-
-                    # Validation warnings (only expanded when issues exist)
-                    live_warnings = validate_sequence(edited_df, pins_per_row=pins_n, symbol_library=all_symbols)
-                    if live_warnings:
-                        with st.expander(f"Verification Warnings ({len(live_warnings)})", expanded=True):
-                            for w in live_warnings:
-                                st.warning(w)
+                        live_warnings = validate_sequence(edited_df, pins_per_row=pins_n, symbol_library=all_symbols)
+                        if live_warnings:
+                            with st.expander(f"Verification Warnings ({len(live_warnings)})", expanded=True):
+                                for w in live_warnings:
+                                    st.warning(w)
 
             # --- B. Primary A3 Drafting Canvas Zone ---
-            with canvas_zone:
-                with st.container(border=True):
-                    if st.session_state["show_preview"]:
+            if canvas_zone is not None:
+                with canvas_zone:
+                    with st.container(border=True):
                         live_meta, live_df = st.session_state["sheets"][selected_idx]
                         preview_pdf_bytes = generate_ctr_pdf(
                             [(live_meta, live_df)],
@@ -2765,7 +2880,6 @@ def main():
                         else:
                             st.warning("Add `pypdfium2>=4.25.0` to `requirements.txt` for inline A3 preview.")
 
-                        # Bottom-Docked Architectural Scale & Zoom Bar (Distinct from top floating pills)
                         st.markdown('<div style="border-top:1px solid #E2E8F0;margin:8px 0 6px 0;"></div>', unsafe_allow_html=True)
                         b1, b2, b3 = st.columns([2.4, 1.2, 1.2], vertical_alignment="center")
                         with b1:
@@ -2791,8 +2905,9 @@ def main():
                                 key=f"stage_dl_pdf_{ver}_{selected_idx}",
                                 width="stretch",
                             )
-                    else:
-                        st.info("Live A3 Preview is paused in **Drafting & Viewport** (left rail) for rapid editing.")
+
+            if canvas_zone is None and data_zone is None:
+                st.info("Both **Editor** and **Preview** are toggled off. Enable either toggle in the bar above.")
 
         # ===================================================================
         # VIEW 02: TITLE BLOCK SPECIFICATION & REVISION LOG
