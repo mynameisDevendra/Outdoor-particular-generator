@@ -1,5 +1,7 @@
 import hashlib
+import inspect
 import io
+import math
 import os
 import re
 import shutil
@@ -36,6 +38,13 @@ except ImportError:
     TextEntityAlignment = None
     odafc = None
     HAS_EZDXF = False
+
+try:
+    import ezdwg
+    HAS_EZDWG = True
+except ImportError:
+    ezdwg = None
+    HAS_EZDWG = False
 
 # ---------------------------------------------------------------------------
 # Configuration & Constants
@@ -1137,6 +1146,7 @@ def draw_ctr_row(
     pin_pitch: float,
     symbol_library: Dict[str, Image.Image],
     symbol_placement: str = "replace",
+    group_style: str = "detached_bracket",
 ):
     """Draw one horizontal CTR row rendering ONLY explicitly entered terminals (no grouping brackets on symbols)."""
     pin_h = 24.0
@@ -1229,8 +1239,8 @@ def draw_ctr_row(
             )
             if is_looped and e > s:
                 c.setStrokeColor(colors.black)
-                c.setLineWidth(1.1)
-                c.line(x_s + 2.6, row_y + 1.5, x_e - 2.6, row_y + 1.5)
+                c.setLineWidth(1.35)
+                c.line(x_s + 2.4, row_y + 0.5, x_e - 2.4, row_y + 0.5)
 
             c.setFillColor(colors.black)
             if e > s:
@@ -1248,21 +1258,33 @@ def draw_ctr_row(
 
         # Case C: Standard ARA terminal entry (no special symbol)
         if e > s:
-            br_y = pin_top_y + 6.0
+            # Keep grouping indicator clearly detached from terminal capsules (pin top is pin_top_y + 2.6)
+            # so it is never mistaken for an electrical wire / interconnection.
+            pad_x = min(3.8, pin_pitch * 0.16)
+            bx1, bx2 = x_s - pad_x, x_e + pad_x
             c.setStrokeColor(colors.black)
-            c.setLineWidth(0.95)
-            c.line(x_s, pin_top_y + 2.6, x_s, br_y)
-            c.line(x_s, br_y, x_e, br_y)
-            c.line(x_e, br_y, x_e, pin_top_y + 2.6)
+            c.setLineWidth(0.70)
 
+            if group_style == "horizontal_bar":
+                br_y = pin_top_y + 7.5
+                c.line(bx1, br_y, bx2, br_y)
+            else:
+                # Detached floating bracket: sits well above pin top with short ticks & crisp air gap
+                br_y = pin_top_y + 8.6
+                tick_bottom = pin_top_y + 5.8  # 3.2 pt white air gap above ARA capsule (pin_top_y + 2.6)
+                c.line(bx1, tick_bottom, bx1, br_y)
+                c.line(bx1, br_y, bx2, br_y)
+                c.line(bx2, br_y, bx2, tick_bottom)
+
+            # Actual electrical jumper / loop (bold line directly between terminal screw rings)
             if is_looped:
-                c.setLineWidth(1.1)
-                c.line(x_s + 2.6, row_y + 1.5, x_e - 2.6, row_y + 1.5)
+                c.setLineWidth(1.35)
+                c.line(x_s + 2.4, row_y + 0.5, x_e - 2.4, row_y + 0.5)
 
             c.setFillColor(colors.black)
             c.setFont("Helvetica", 6.8)
             for idx_l, ln in enumerate(reversed(lines)):
-                c.drawCentredString(x_mid, br_y + 3.5 + idx_l * 8.2, ln)
+                c.drawCentredString(x_mid, br_y + 3.2 + idx_l * 8.0, ln)
         else:
             c.saveState()
             c.translate(x_s + 2.4, pin_top_y + 6.5)
@@ -1279,20 +1301,25 @@ def draw_ctr_row(
         x_mid = (pin_x(gs) + pin_x(ge)) / 2
         lines = [ln.strip() for ln in gh_text.split("\n") if ln.strip()]
         for idx_l, ln in enumerate(reversed(lines)):
-            c.drawCentredString(x_mid, pin_top_y + 20.5 + idx_l * 8.2, ln)
+            c.drawCentredString(x_mid, pin_top_y + 22.5 + idx_l * 8.0, ln)
 
-    # Bottom cable bus lines
-    bus_y = row_y - 9.0
-    c.setStrokeColor(colors.black)
-    c.setLineWidth(0.95)
+    # Bottom cable grouping indicator (detached from ARA pin bottoms at row_y - 2.6)
+    bus_y = row_y - 11.2
+    pad_cx = min(4.2, pin_pitch * 0.18)
     for cd_text, cs, ce in compute_contiguous_spans(sorted_df, "CableDetail"):
-        x1, x2 = pin_x(cs), pin_x(ce)
-        c.line(x1, row_y - 2.6, x1, bus_y)
-        c.line(x1, bus_y, x2, bus_y)
-        c.line(x2, bus_y, x2, row_y - 2.6)
+        x1, x2 = pin_x(cs) - pad_cx, pin_x(ce) + pad_cx
+        c.setStrokeColor(colors.black)
+        c.setLineWidth(0.75)
+        if group_style == "horizontal_bar":
+            c.line(x1, bus_y, x2, bus_y)
+        else:
+            tick_top = row_y - 8.4  # 5.8 pt air gap below ARA capsule (row_y - 2.6)
+            c.line(x1, tick_top, x1, bus_y)
+            c.line(x1, bus_y, x2, bus_y)
+            c.line(x2, bus_y, x2, tick_top)
         c.setFillColor(colors.black)
         c.setFont("Helvetica", 7.2)
-        c.drawCentredString((x1 + x2) / 2, bus_y - 10.0, cd_text)
+        c.drawCentredString((x1 + x2) / 2, bus_y - 9.5, cd_text)
 
 
 def generate_ctr_pdf(
@@ -1300,6 +1327,7 @@ def generate_ctr_pdf(
     symbol_library: Dict[str, Image.Image],
     alterations: Optional[List[Dict[str, str]]] = None,
     symbol_placement: str = "replace",
+    group_style: str = "detached_bracket",
 ) -> bytes:
     """Render one or more CTR sheets into an A3 Landscape PDF matching E.Co.R. CTR layout."""
     buffer = io.BytesIO()
@@ -1340,6 +1368,7 @@ def generate_ctr_pdf(
                 pin_pitch=pin_pitch,
                 symbol_library=symbol_library,
                 symbol_placement=symbol_placement,
+                group_style=group_style,
             )
             current_y -= row_pitch
 
@@ -1606,6 +1635,7 @@ def _draw_ctr_row_dxf(
     available_symbol_keys: List[str],
     symbol_placement: str = "replace",
     x_off_mm: float = 0.0,
+    group_style: str = "detached_bracket",
 ):
     pin_h = 24.0
     pin_top_y = row_y + pin_h
@@ -1673,16 +1703,23 @@ def _draw_ctr_row_dxf(
             continue
 
         if e > s:
-            br_y = pin_top_y + 6.0
-            _dxf_line(msp, x_s, pin_top_y + 2.6, x_s, br_y, "BRACKETS", x_off_mm)
-            _dxf_line(msp, x_s, br_y, x_e, br_y, "BRACKETS", x_off_mm)
-            _dxf_line(msp, x_e, br_y, x_e, pin_top_y + 2.6, "BRACKETS", x_off_mm)
+            pad_x = min(3.8, pin_pitch * 0.16)
+            bx1, bx2 = x_s - pad_x, x_e + pad_x
+            if group_style == "horizontal_bar":
+                br_y = pin_top_y + 7.5
+                _dxf_line(msp, bx1, br_y, bx2, br_y, "BRACKETS", x_off_mm)
+            else:
+                br_y = pin_top_y + 8.6
+                tick_bottom = pin_top_y + 5.8
+                _dxf_line(msp, bx1, tick_bottom, bx1, br_y, "BRACKETS", x_off_mm)
+                _dxf_line(msp, bx1, br_y, bx2, br_y, "BRACKETS", x_off_mm)
+                _dxf_line(msp, bx2, br_y, bx2, tick_bottom, "BRACKETS", x_off_mm)
 
             if is_looped:
-                _dxf_line(msp, x_s + 2.6, row_y + 1.5, x_e - 2.6, row_y + 1.5, "LOOP_JUMPERS", x_off_mm)
+                _dxf_line(msp, x_s + 2.4, row_y + 0.5, x_e - 2.4, row_y + 0.5, "LOOP_JUMPERS", x_off_mm)
 
             for idx_l, ln in enumerate(reversed(lines)):
-                _dxf_add_text(msp, ln, x_mid, br_y + 6.0 + idx_l * 8.2, 6.8, "TEXT_FUNCTION", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+                _dxf_add_text(msp, ln, x_mid, br_y + 5.6 + idx_l * 8.0, 6.8, "TEXT_FUNCTION", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
         else:
             _dxf_add_text(
                 msp, func_text.replace("\n", " "), x_s, pin_top_y + 6.5,
@@ -1693,14 +1730,19 @@ def _draw_ctr_row_dxf(
         x_mid = (pin_x(gs) + pin_x(ge)) / 2
         lines = [ln.strip() for ln in gh_text.split("\n") if ln.strip()]
         for idx_l, ln in enumerate(reversed(lines)):
-            _dxf_add_text(msp, ln, x_mid, pin_top_y + 23.0 + idx_l * 8.2, 6.8, "TEXT_FUNCTION", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+            _dxf_add_text(msp, ln, x_mid, pin_top_y + 25.0 + idx_l * 8.0, 6.8, "TEXT_FUNCTION", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
 
-    bus_y = row_y - 9.0
+    bus_y = row_y - 11.2
+    pad_cx = min(4.2, pin_pitch * 0.18)
     for cd_text, cs, ce in compute_contiguous_spans(sorted_df, "CableDetail"):
-        x1, x2 = pin_x(cs), pin_x(ce)
-        _dxf_line(msp, x1, row_y - 2.6, x1, bus_y, "BRACKETS", x_off_mm)
-        _dxf_line(msp, x1, bus_y, x2, bus_y, "BRACKETS", x_off_mm)
-        _dxf_line(msp, x2, bus_y, x2, row_y - 2.6, "BRACKETS", x_off_mm)
+        x1, x2 = pin_x(cs) - pad_cx, pin_x(ce) + pad_cx
+        if group_style == "horizontal_bar":
+            _dxf_line(msp, x1, bus_y, x2, bus_y, "BRACKETS", x_off_mm)
+        else:
+            tick_top = row_y - 8.4
+            _dxf_line(msp, x1, tick_top, x1, bus_y, "BRACKETS", x_off_mm)
+            _dxf_line(msp, x1, bus_y, x2, bus_y, "BRACKETS", x_off_mm)
+            _dxf_line(msp, x2, bus_y, x2, tick_top, "BRACKETS", x_off_mm)
         _dxf_add_text(msp, cd_text, (x1 + x2) / 2, bus_y - 8.5, 7.2, "TEXT_CABLE", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
 
 
@@ -1710,6 +1752,7 @@ def build_ctr_dxf_document(
     alterations: Optional[List[Dict[str, str]]] = None,
     symbol_placement: str = "replace",
     dxf_version: str = "R2010",
+    group_style: str = "detached_bracket",
 ):
     if not HAS_EZDXF:
         raise RuntimeError("ezdxf is not installed. Add `ezdxf>=1.3.0` to requirements.txt.")
@@ -1775,6 +1818,7 @@ def build_ctr_dxf_document(
                 available_symbol_keys=available_symbol_keys,
                 symbol_placement=symbol_placement,
                 x_off_mm=x_off_mm,
+                group_style=group_style,
             )
             current_y -= row_pitch
 
@@ -1789,6 +1833,7 @@ def generate_ctr_dxf_bytes(
     alterations: Optional[List[Dict[str, str]]] = None,
     symbol_placement: str = "replace",
     dxf_version: str = "R2010",
+    group_style: str = "detached_bracket",
 ) -> bytes:
     doc = build_ctr_dxf_document(
         sheets=sheets,
@@ -1796,13 +1841,234 @@ def generate_ctr_dxf_bytes(
         alterations=alterations,
         symbol_placement=symbol_placement,
         dxf_version=dxf_version,
+        group_style=group_style,
     )
     stream = io.StringIO()
     doc.write(stream)
     return stream.getvalue().encode("utf-8")
 
 
+CAD_LAYER_COLORS: Dict[str, int] = {
+    "BORDER": 7,
+    "TITLE_BLOCK": 7,
+    "ALTERATION": 7,
+    "TERMINALS": 7,
+    "PIN_NUMBERS": 5,
+    "BRACKETS": 7,
+    "LOOP_JUMPERS": 1,
+    "TEXT_FUNCTION": 7,
+    "TEXT_CABLE": 3,
+    "SYMBOLS": 6,
+}
+
+
+def _safe_callable_kwargs(fn, candidate_kwargs: Dict[str, object]) -> Dict[str, object]:
+    """Filter keyword arguments to those accepted by fn (supports version differences cleanly)."""
+    try:
+        sig = inspect.signature(fn)
+        params = sig.parameters
+        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            return dict(candidate_kwargs)
+        return {k: v for k, v in candidate_kwargs.items() if k in params}
+    except (TypeError, ValueError):
+        return dict(candidate_kwargs)
+
+
+def _ezdwg_add_line_safe(msp, p1: Tuple[float, float], p2: Tuple[float, float], layer: str, color_idx: int):
+    kw = _safe_callable_kwargs(msp.add_line, {"layer": layer, "color_index": color_idx})
+    try:
+        msp.add_line(p1, p2, **kw)
+    except TypeError:
+        msp.add_line(p1, p2)
+
+
+def _ezdwg_add_arc_safe(
+    msp,
+    center: Tuple[float, float],
+    radius: float,
+    start_angle: float,
+    end_angle: float,
+    layer: str,
+    color_idx: int,
+):
+    """Add an arc to ezdwg modelspace, adapting to end_angle vs sweep_angle or polyline fallback."""
+    sweep = (end_angle - start_angle) % 360.0
+    if sweep == 0.0:
+        sweep = 360.0
+
+    if hasattr(msp, "add_arc"):
+        try:
+            sig = inspect.signature(msp.add_arc)
+            pnames = set(sig.parameters.keys())
+            base_kw = _safe_callable_kwargs(msp.add_arc, {"layer": layer, "color_index": color_idx})
+            if "end_angle" in pnames:
+                msp.add_arc(center, radius, start_angle=start_angle, end_angle=end_angle, **base_kw)
+                return
+            if "sweep_angle" in pnames:
+                msp.add_arc(center, radius, start_angle=start_angle, sweep_angle=sweep, **base_kw)
+                return
+            # Positional fallback for PyO3 bindings without inspectable parameter names
+            try:
+                msp.add_arc(center, radius, start_angle, end_angle, **base_kw)
+                return
+            except TypeError:
+                msp.add_arc(center, radius, start_angle, end_angle)
+                return
+        except Exception:
+            pass
+
+    # Rock-solid fallback: smooth 12-segment arc approximation using native lines
+    steps = 12
+    cx, cy = center
+    prev = None
+    for i in range(steps + 1):
+        ang = math.radians(start_angle + sweep * (i / steps))
+        pt = (cx + radius * math.cos(ang), cy + radius * math.sin(ang))
+        if prev is not None:
+            _ezdwg_add_line_safe(msp, prev, pt, layer, color_idx)
+        prev = pt
+
+
+def _export_dxf_doc_via_ezdwg(doc, dwg_path: str, dwg_version: str = "R2000") -> str:
+    """Translate our ezdxf CTR document into a genuine binary AutoCAD .DWG via native ezdwg."""
+    ver_map = {
+        "R2000": "AC1015",
+        "AC1015": "AC1015",
+        "R2018": "AC1032",
+        "AC1032": "AC1032",
+    }
+    target_code = ver_map.get(str(dwg_version).upper(), "AC1015")
+
+    try:
+        dwg = ezdwg.new(target_code)
+    except Exception:
+        dwg = ezdwg.new()
+        target_code = "AC1015"
+
+    # Register CAD layers with standard ACI colors
+    if hasattr(dwg, "layers"):
+        for lname, aci in CAD_LAYER_COLORS.items():
+            try:
+                dwg.layers[lname] = {"color_index": aci}
+            except Exception:
+                try:
+                    if hasattr(dwg.layers, "add"):
+                        dwg.layers.add(lname, color=aci)
+                except Exception:
+                    pass
+
+    msp_out = dwg.modelspace()
+    msp_in = doc.modelspace()
+
+    for ent in msp_in:
+        etype = ent.dxftype()
+        layer = str(getattr(ent.dxf, "layer", "0") or "0")
+        color_idx = CAD_LAYER_COLORS.get(layer, 7)
+
+        if etype == "LINE":
+            p1 = (float(ent.dxf.start.x), float(ent.dxf.start.y))
+            p2 = (float(ent.dxf.end.x), float(ent.dxf.end.y))
+            _ezdwg_add_line_safe(msp_out, p1, p2, layer, color_idx)
+
+        elif etype == "CIRCLE":
+            center = (float(ent.dxf.center.x), float(ent.dxf.center.y))
+            radius = float(ent.dxf.radius)
+            kw = _safe_callable_kwargs(msp_out.add_circle, {"layer": layer, "color_index": color_idx})
+            try:
+                msp_out.add_circle(center, radius=radius, **kw)
+            except TypeError:
+                try:
+                    msp_out.add_circle(center, radius, **kw)
+                except TypeError:
+                    msp_out.add_circle(center, radius)
+
+        elif etype == "ARC":
+            center = (float(ent.dxf.center.x), float(ent.dxf.center.y))
+            radius = float(ent.dxf.radius)
+            sa = float(ent.dxf.start_angle)
+            ea = float(ent.dxf.end_angle)
+            _ezdwg_add_arc_safe(msp_out, center, radius, sa, ea, layer, color_idx)
+
+        elif etype == "LWPOLYLINE":
+            pts = [(float(p[0]), float(p[1])) for p in ent.get_points("xy")]
+            if len(pts) < 2:
+                continue
+            is_closed = bool(ent.closed)
+            wrote_poly = False
+            if hasattr(msp_out, "add_lwpolyline"):
+                try:
+                    kw = _safe_callable_kwargs(
+                        msp_out.add_lwpolyline,
+                        {"closed": is_closed, "close": is_closed, "layer": layer, "color_index": color_idx},
+                    )
+                    msp_out.add_lwpolyline(pts, **kw)
+                    wrote_poly = True
+                except Exception:
+                    wrote_poly = False
+            if not wrote_poly:
+                for i in range(len(pts) - 1):
+                    _ezdwg_add_line_safe(msp_out, pts[i], pts[i + 1], layer, color_idx)
+                if is_closed and len(pts) > 2:
+                    _ezdwg_add_line_safe(msp_out, pts[-1], pts[0], layer, color_idx)
+
+        elif etype == "TEXT":
+            text_val = str(getattr(ent.dxf, "text", "") or "").strip()
+            if not text_val:
+                continue
+            h = float(getattr(ent.dxf, "height", 2.5) or 2.5)
+            rot = float(getattr(ent.dxf, "rotation", 0.0) or 0.0)
+            halign = int(getattr(ent.dxf, "halign", 0) or 0)
+            valign = int(getattr(ent.dxf, "valign", 0) or 0)
+
+            if (halign != 0 or valign != 0) and ent.dxf.hasattr("align_point"):
+                ax, ay = float(ent.dxf.align_point.x), float(ent.dxf.align_point.y)
+            else:
+                ax, ay = float(ent.dxf.insert.x), float(ent.dxf.insert.y)
+
+            # Convert aligned anchor to universal left-baseline insertion point for clean rendering in all viewers
+            est_w = len(text_val) * h * 0.62
+            if halign in (1, 4):
+                dx = -est_w / 2.0
+            elif halign == 2:
+                dx = -est_w
+            else:
+                dx = 0.0
+
+            if valign == 2:
+                dy = -h * 0.50
+            elif valign == 3:
+                dy = -h
+            else:
+                dy = 0.0
+
+            rad = math.radians(rot)
+            ix = ax + dx * math.cos(rad) - dy * math.sin(rad)
+            iy = ay + dx * math.sin(rad) + dy * math.cos(rad)
+
+            kw = _safe_callable_kwargs(
+                msp_out.add_text,
+                {"height": h, "rotation": rot, "layer": layer, "color_index": color_idx},
+            )
+            try:
+                msp_out.add_text(text_val, (ix, iy), **kw)
+            except TypeError:
+                try:
+                    msp_out.add_text(text_val, (ix, iy), height=h, rotation=rot)
+                except TypeError:
+                    msp_out.add_text(text_val, (ix, iy), height=h)
+
+    if hasattr(dwg, "save"):
+        dwg.save(dwg_path)
+    elif hasattr(dwg, "saveas"):
+        dwg.saveas(dwg_path)
+    else:
+        raise RuntimeError("ezdwg document object has neither save() nor saveas().")
+
+    return target_code
+
+
 def detect_dwg_backend(custom_odafc_path: str = "") -> Tuple[Optional[str], str]:
+    """Detect available binary .DWG writer (ODA File Converter -> LibreDWG -> native ezdwg)."""
     if not HAS_EZDXF:
         return None, "Python package `ezdxf` is not installed."
 
@@ -1832,7 +2098,10 @@ def detect_dwg_backend(custom_odafc_path: str = "") -> Tuple[Optional[str], str]
     if dxf2dwg_bin:
         return "libredwg", f"LibreDWG dxf2dwg ({dxf2dwg_bin})"
 
-    return None, "No local DWG binary converter detected (ODA File Converter or LibreDWG dxf2dwg)."
+    if HAS_EZDWG:
+        return "ezdwg", "Native Python/Rust DWG Writer (`ezdwg` — cloud-ready)"
+
+    return None, "No DWG writer found. Add `ezdwg` to requirements.txt (or install ODA File Converter locally)."
 
 
 def generate_ctr_dwg_bytes(
@@ -1840,8 +2109,9 @@ def generate_ctr_dwg_bytes(
     available_symbol_keys: List[str],
     alterations: Optional[List[Dict[str, str]]] = None,
     symbol_placement: str = "replace",
-    dwg_version: str = "R2018",
+    dwg_version: str = "R2000",
     custom_odafc_path: str = "",
+    group_style: str = "detached_bracket",
 ) -> Tuple[Optional[bytes], str]:
     backend, info = detect_dwg_backend(custom_odafc_path)
     if backend is None:
@@ -1853,6 +2123,7 @@ def generate_ctr_dwg_bytes(
         alterations=alterations,
         symbol_placement=symbol_placement,
         dxf_version="R2010",
+        group_style=group_style,
     )
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -1883,6 +2154,16 @@ def generate_ctr_dwg_bytes(
             except Exception as exc:
                 return None, f"LibreDWG dxf2dwg error: {exc}"
 
+        if backend == "ezdwg":
+            try:
+                used_ver = _export_dxf_doc_via_ezdwg(doc, dwg_path, dwg_version=dwg_version)
+                if os.path.isfile(dwg_path) and os.path.getsize(dwg_path) > 0:
+                    with open(dwg_path, "rb") as f:
+                        return f.read(), f"Exported native binary DWG ({used_ver}) via ezdwg."
+                return None, "ezdwg finished without writing output bytes."
+            except Exception as exc:
+                return None, f"ezdwg export error: {exc}"
+
     return None, "Unable to export DWG."
 
 
@@ -1897,10 +2178,12 @@ def _init_session_state():
         "alterations": normalize_alterations_df([]),
         "symbols": {},
         "symbol_placement": "replace",
+        "group_style": "detached_bracket",
         "layout_mode": "Side-by-Side (Editor | Preview)",
         "show_preview": True,
         "preview_quality": "Standard (Fast)",
         "odafc_path": "",
+        "dwg_version": "R2000",
         "last_upload_sig": None,
         "data_version": 0,
         "selected_sheet_idx": 0,
@@ -2293,6 +2576,7 @@ def main():
 
     alt_records = extract_clean_alterations(st.session_state["alterations"])
     placement_mode = st.session_state["symbol_placement"]
+    group_style = st.session_state["group_style"]
 
     active_meta = dict(st.session_state["sheets"][selected_idx][0]) if has_sheets else dict(DEFAULT_META)
 
@@ -2393,6 +2677,7 @@ def main():
                         all_symbol_keys,
                         alterations=alt_records,
                         symbol_placement=placement_mode,
+                        group_style=group_style,
                     )
                     st.download_button(
                         "DXF",
@@ -2412,7 +2697,9 @@ def main():
                         all_symbol_keys,
                         alterations=alt_records,
                         symbol_placement=placement_mode,
+                        dwg_version=st.session_state["dwg_version"],
                         custom_odafc_path=st.session_state["odafc_path"],
+                        group_style=group_style,
                     )
                     if dwg_bytes:
                         st.download_button(
@@ -2430,7 +2717,7 @@ def main():
                         "DWG",
                         disabled=True,
                         width="stretch",
-                        help="Direct binary .DWG requires local ODA File Converter or LibreDWG (configure in View 03).",
+                        help="Add `ezdwg` to requirements.txt and redeploy to enable native binary .DWG export.",
                     )
             with e6:
                 if has_sheets:
@@ -2439,6 +2726,7 @@ def main():
                         all_symbols,
                         alterations=alt_records,
                         symbol_placement=placement_mode,
+                        group_style=group_style,
                     )
                     st.download_button(
                         "Export A3 PDF",
@@ -2621,6 +2909,17 @@ def main():
                         key="rail_sym_place_sel",
                     )
                     st.session_state["symbol_placement"] = "replace" if chosen_p.startswith("Replace") else "above"
+                    grp_opts = ["Detached Bracket (Air Gap)", "Horizontal Bar Only"]
+                    chosen_g = st.selectbox(
+                        "Grouping Indicator Style",
+                        options=grp_opts,
+                        index=0 if st.session_state["group_style"] == "detached_bracket" else 1,
+                        help="Keeps function & cable grouping bars separated from terminal studs so they never look electrically interconnected.",
+                        key="rail_group_style_sel",
+                    )
+                    st.session_state["group_style"] = (
+                        "detached_bracket" if chosen_g.startswith("Detached") else "horizontal_bar"
+                    )
 
     # -----------------------------------------------------------------------
     # MAIN WORKSPACE STAGE (Expands to 100% width when Left Panel is collapsed)
@@ -2848,6 +3147,7 @@ def main():
                             all_symbols,
                             alterations=alt_records,
                             symbol_placement=st.session_state["symbol_placement"],
+                            group_style=st.session_state["group_style"],
                         )
                         preview_scale = 1.4 if st.session_state["preview_quality"].startswith("Standard") else 2.1
 
@@ -3020,9 +3320,20 @@ def main():
                     st.markdown('<div class="nav-eyebrow">CAD / Binary DWG Engine</div>', unsafe_allow_html=True)
                     backend_name, backend_msg = detect_dwg_backend(st.session_state["odafc_path"])
                     st.caption(f"DXF Engine (`ezdxf`): **{'Active' if HAS_EZDXF else 'Not Installed'}**")
-                    st.caption(f"DWG Converter: **{backend_msg}**")
+                    st.caption(f"Native DWG Writer (`ezdwg`): **{'Active' if HAS_EZDWG else 'Not Installed'}**")
+                    st.caption(f"Active DWG Backend: **{backend_msg}**")
+
+                    dwg_ver_opts = ["R2000", "R2018"]
+                    cur_dv = st.session_state["dwg_version"]
+                    st.session_state["dwg_version"] = st.selectbox(
+                        "Target Binary DWG Version",
+                        options=dwg_ver_opts,
+                        index=dwg_ver_opts.index(cur_dv) if cur_dv in dwg_ver_opts else 0,
+                        format_func=lambda v: "AutoCAD R2000 / AC1015 (Recommended)" if v == "R2000" else "AutoCAD R2018 / AC1032",
+                        key="v3_dwg_ver_sel",
+                    )
                     st.session_state["odafc_path"] = st.text_input(
-                        "Local ODA File Converter Path (Optional)",
+                        "Local ODA File Converter Path (Optional Override)",
                         value=st.session_state["odafc_path"],
                         placeholder=r"C:\Program Files\ODA\ODAFileConverter\ODAFileConverter.exe",
                     )
