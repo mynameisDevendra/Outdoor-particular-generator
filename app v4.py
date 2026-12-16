@@ -2518,8 +2518,8 @@ def main():
             def _fmt_row(rid: str) -> str:
                 if rid == "ALL":
                     return f"All Rows ({len(row_ids_present)})"
-                lo, hi, cnt = per_row_info.get(rid, (0, 0, 0))
-                return f"Row {rid}  [{lo:02d}–{hi:02d} · {cnt}]"
+                lo, hi, _ = per_row_info.get(rid, (0, 0, 0))
+                return f"Row {rid}  [{lo:02d}–{hi:02d}]"
 
             picked_row = st.selectbox(
                 "Focus Row",
