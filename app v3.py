@@ -1421,34 +1421,33 @@ CAD_LAYER_COLORS: Dict[str, int] = {
 
 
 def _estimate_cad_text_width_mm(text: str, height_mm: float, width_factor: float = 1.0) -> float:
-    """Estimate rendered single-line text width in AutoCAD's Standard/SHX font (mm).
+    """Estimate rendered single-line text width in AutoCAD/DWG FastView SHX font (mm).
 
-    AutoCAD's default Standard style (txt.shx / simplex.shx) renders uppercase glyphs
-    noticeably wider (~0.88–0.92 * h) than proportional PDF Helvetica (~0.62 * h).
-    Using per-character SHX metrics keeps centered, right-aligned, and rotated text
-    accurately positioned in binary DWG viewers without spilling past borders.
+    Default CAD SHX fonts (txt.shx / simplex.shx) are near-monospaced at ~0.90–0.94 * height
+    per character cell — including spaces, periods, slashes, and narrow glyphs. Using
+    true SHX cell metrics keeps centered text dead-center and right-aligned text strictly
+    inside drawing borders across AutoCAD, DWG FastView, and LibreCAD.
     """
     if not text:
         return 0.0
     units = 0.0
     for ch in text:
-        if ch in "ilI1.,:;!'|":
-            units += 0.48
+        if ch in ".,:;!'|":
+            units += 0.82
         elif ch in " ":
-            units += 0.52
-        elif ch in "-/()[]\"`":
-            units += 0.56
+            units += 0.88
+        elif ch in "ilI1-/()[]\"`":
+            units += 0.88
         elif ch in "MW@#%&":
-            units += 1.04
+            units += 1.02
         elif ch.isdigit():
-            units += 0.86
+            units += 0.92
         elif ch.isupper():
-            units += 0.90
+            units += 0.94
         else:
-            units += 0.74
-    # Trim half of trailing inter-character gap so single/short tokens stay visually centered
+            units += 0.88
     if len(text) >= 1:
-        units = max(0.45, units - 0.14)
+        units = max(0.55, units - 0.22)
     return units * height_mm * width_factor
 
 
@@ -1593,13 +1592,13 @@ def _draw_mrdl_frame_dxf(
         max_width_pt=draw_w_pt - 40.0,
     )
 
-    # SIP / PCSTE Reference line: right-aligned cleanly inside right border with width clamping
+    # SIP / PCSTE Reference line: right-aligned with clean margin strictly inside right border
     sip_ref = str(meta.get("SIP_REF", "")).strip()
     if sip_ref:
         _dxf_add_text(
-            msp, sip_ref, PAGE_WIDTH - MARGIN - 10.0, footer_top + 5.5,
-            6.5, "TITLE_BLOCK", TextEntityAlignment.RIGHT, 0.0, x_off_mm,
-            max_width_pt=draw_w_pt - 24.0,
+            msp, sip_ref, PAGE_WIDTH - MARGIN - 14.0, footer_top + 5.5,
+            6.2, "TITLE_BLOCK", TextEntityAlignment.RIGHT, 0.0, x_off_mm,
+            max_width_pt=draw_w_pt - 36.0,
         )
 
     _dxf_line(msp, inner_x, footer_top, PAGE_WIDTH - MARGIN, footer_top, "TITLE_BLOCK", x_off_mm)
@@ -2175,7 +2174,8 @@ def _export_dxf_doc_via_ezdwg(doc, dwg_path: str, dwg_version: str = "R2000") ->
             if halign in (1, 4):
                 dx = -est_w / 2.0
             elif halign == 2:
-                dx = -est_w
+                # 6% safety buffer keeps right-aligned lines strictly inside the right border in all SHX fonts
+                dx = -est_w * 1.06
             else:
                 dx = 0.0
 
