@@ -1,5 +1,7 @@
 import hashlib
+import inspect
 import io
+import math
 import os
 import re
 import shutil
@@ -37,14 +39,21 @@ except ImportError:
     odafc = None
     HAS_EZDXF = False
 
+try:
+    import ezdwg
+    HAS_EZDWG = True
+except ImportError:
+    ezdwg = None
+    HAS_EZDWG = False
+
 # ---------------------------------------------------------------------------
 # Configuration & Constants
 # ---------------------------------------------------------------------------
 st.set_page_config(
-    page_title="CTR Generator Pro",
-    page_icon="📐",
+    page_title="CTR Studio — Signaling Termination Workbench",
+    page_icon="▣",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="collapsed",
 )
 
 PAGE_WIDTH, PAGE_HEIGHT = landscape(A3)  # ~1190.55 x 841.89 pt (420 x 297 mm)
@@ -1137,6 +1146,7 @@ def draw_ctr_row(
     pin_pitch: float,
     symbol_library: Dict[str, Image.Image],
     symbol_placement: str = "replace",
+    group_style: str = "detached_bracket",
 ):
     """Draw one horizontal CTR row rendering ONLY explicitly entered terminals (no grouping brackets on symbols)."""
     pin_h = 24.0
@@ -1229,8 +1239,8 @@ def draw_ctr_row(
             )
             if is_looped and e > s:
                 c.setStrokeColor(colors.black)
-                c.setLineWidth(1.1)
-                c.line(x_s + 2.6, row_y + 1.5, x_e - 2.6, row_y + 1.5)
+                c.setLineWidth(1.35)
+                c.line(x_s + 2.4, row_y + 0.5, x_e - 2.4, row_y + 0.5)
 
             c.setFillColor(colors.black)
             if e > s:
@@ -1248,21 +1258,33 @@ def draw_ctr_row(
 
         # Case C: Standard ARA terminal entry (no special symbol)
         if e > s:
-            br_y = pin_top_y + 6.0
+            # Keep grouping indicator clearly detached from terminal capsules (pin top is pin_top_y + 2.6)
+            # so it is never mistaken for an electrical wire / interconnection.
+            pad_x = min(3.8, pin_pitch * 0.16)
+            bx1, bx2 = x_s - pad_x, x_e + pad_x
             c.setStrokeColor(colors.black)
-            c.setLineWidth(0.95)
-            c.line(x_s, pin_top_y + 2.6, x_s, br_y)
-            c.line(x_s, br_y, x_e, br_y)
-            c.line(x_e, br_y, x_e, pin_top_y + 2.6)
+            c.setLineWidth(0.70)
 
+            if group_style == "horizontal_bar":
+                br_y = pin_top_y + 7.5
+                c.line(bx1, br_y, bx2, br_y)
+            else:
+                # Detached floating bracket: sits well above pin top with short ticks & crisp air gap
+                br_y = pin_top_y + 8.6
+                tick_bottom = pin_top_y + 5.8  # 3.2 pt white air gap above ARA capsule (pin_top_y + 2.6)
+                c.line(bx1, tick_bottom, bx1, br_y)
+                c.line(bx1, br_y, bx2, br_y)
+                c.line(bx2, br_y, bx2, tick_bottom)
+
+            # Actual electrical jumper / loop (bold line directly between terminal screw rings)
             if is_looped:
-                c.setLineWidth(1.1)
-                c.line(x_s + 2.6, row_y + 1.5, x_e - 2.6, row_y + 1.5)
+                c.setLineWidth(1.35)
+                c.line(x_s + 2.4, row_y + 0.5, x_e - 2.4, row_y + 0.5)
 
             c.setFillColor(colors.black)
             c.setFont("Helvetica", 6.8)
             for idx_l, ln in enumerate(reversed(lines)):
-                c.drawCentredString(x_mid, br_y + 3.5 + idx_l * 8.2, ln)
+                c.drawCentredString(x_mid, br_y + 3.2 + idx_l * 8.0, ln)
         else:
             c.saveState()
             c.translate(x_s + 2.4, pin_top_y + 6.5)
@@ -1279,20 +1301,25 @@ def draw_ctr_row(
         x_mid = (pin_x(gs) + pin_x(ge)) / 2
         lines = [ln.strip() for ln in gh_text.split("\n") if ln.strip()]
         for idx_l, ln in enumerate(reversed(lines)):
-            c.drawCentredString(x_mid, pin_top_y + 20.5 + idx_l * 8.2, ln)
+            c.drawCentredString(x_mid, pin_top_y + 22.5 + idx_l * 8.0, ln)
 
-    # Bottom cable bus lines
-    bus_y = row_y - 9.0
-    c.setStrokeColor(colors.black)
-    c.setLineWidth(0.95)
+    # Bottom cable grouping indicator (detached from ARA pin bottoms at row_y - 2.6)
+    bus_y = row_y - 11.2
+    pad_cx = min(4.2, pin_pitch * 0.18)
     for cd_text, cs, ce in compute_contiguous_spans(sorted_df, "CableDetail"):
-        x1, x2 = pin_x(cs), pin_x(ce)
-        c.line(x1, row_y - 2.6, x1, bus_y)
-        c.line(x1, bus_y, x2, bus_y)
-        c.line(x2, bus_y, x2, row_y - 2.6)
+        x1, x2 = pin_x(cs) - pad_cx, pin_x(ce) + pad_cx
+        c.setStrokeColor(colors.black)
+        c.setLineWidth(0.75)
+        if group_style == "horizontal_bar":
+            c.line(x1, bus_y, x2, bus_y)
+        else:
+            tick_top = row_y - 8.4  # 5.8 pt air gap below ARA capsule (row_y - 2.6)
+            c.line(x1, tick_top, x1, bus_y)
+            c.line(x1, bus_y, x2, bus_y)
+            c.line(x2, bus_y, x2, tick_top)
         c.setFillColor(colors.black)
         c.setFont("Helvetica", 7.2)
-        c.drawCentredString((x1 + x2) / 2, bus_y - 10.0, cd_text)
+        c.drawCentredString((x1 + x2) / 2, bus_y - 9.5, cd_text)
 
 
 def generate_ctr_pdf(
@@ -1300,6 +1327,7 @@ def generate_ctr_pdf(
     symbol_library: Dict[str, Image.Image],
     alterations: Optional[List[Dict[str, str]]] = None,
     symbol_placement: str = "replace",
+    group_style: str = "detached_bracket",
 ) -> bytes:
     """Render one or more CTR sheets into an A3 Landscape PDF matching E.Co.R. CTR layout."""
     buffer = io.BytesIO()
@@ -1340,6 +1368,7 @@ def generate_ctr_pdf(
                 pin_pitch=pin_pitch,
                 symbol_library=symbol_library,
                 symbol_placement=symbol_placement,
+                group_style=group_style,
             )
             current_y -= row_pitch
 
@@ -1374,6 +1403,71 @@ def render_pdf_preview_images(pdf_bytes: bytes, scale: float = 1.35) -> List[Ima
 # ---------------------------------------------------------------------------
 # AutoCAD / LibreCAD Vector Engine (.DXF + Optional .DWG via ODAFC / LibreDWG)
 # ---------------------------------------------------------------------------
+# Monochrome CAD palette: ACI 7 (White on dark CAD screen, Black on paper) — matches TERMINALS
+CAD_MONOCHROME_ACI = 7
+
+CAD_LAYER_COLORS: Dict[str, int] = {
+    "BORDER": CAD_MONOCHROME_ACI,
+    "TITLE_BLOCK": CAD_MONOCHROME_ACI,
+    "ALTERATION": CAD_MONOCHROME_ACI,
+    "TERMINALS": CAD_MONOCHROME_ACI,
+    "PIN_NUMBERS": CAD_MONOCHROME_ACI,
+    "BRACKETS": CAD_MONOCHROME_ACI,
+    "LOOP_JUMPERS": CAD_MONOCHROME_ACI,
+    "TEXT_FUNCTION": CAD_MONOCHROME_ACI,
+    "TEXT_CABLE": CAD_MONOCHROME_ACI,
+    "SYMBOLS": CAD_MONOCHROME_ACI,
+}
+
+
+def _estimate_cad_text_width_mm(text: str, height_mm: float, width_factor: float = 1.0) -> float:
+    """Estimate rendered single-line text width in AutoCAD's Standard/SHX font (mm).
+
+    AutoCAD's default Standard style (txt.shx / simplex.shx) renders uppercase glyphs
+    noticeably wider (~0.88–0.92 * h) than proportional PDF Helvetica (~0.62 * h).
+    Using per-character SHX metrics keeps centered, right-aligned, and rotated text
+    accurately positioned in binary DWG viewers without spilling past borders.
+    """
+    if not text:
+        return 0.0
+    units = 0.0
+    for ch in text:
+        if ch in "ilI1.,:;!'|":
+            units += 0.48
+        elif ch in " ":
+            units += 0.52
+        elif ch in "-/()[]\"`":
+            units += 0.56
+        elif ch in "MW@#%&":
+            units += 1.04
+        elif ch.isdigit():
+            units += 0.86
+        elif ch.isupper():
+            units += 0.90
+        else:
+            units += 0.74
+    # Trim half of trailing inter-character gap so single/short tokens stay visually centered
+    if len(text) >= 1:
+        units = max(0.45, units - 0.14)
+    return units * height_mm * width_factor
+
+
+def _fit_cad_text_height_mm(
+    text: str,
+    nominal_h_pt: float,
+    max_width_pt: Optional[float] = None,
+    min_h_mm: float = 1.05,
+) -> float:
+    """Convert point font size to CAD mm and auto-shrink if text exceeds max_width_pt."""
+    h_mm = max(min_h_mm, nominal_h_pt * PT_TO_MM * 0.76)
+    if max_width_pt is not None and max_width_pt > 0 and text:
+        max_w_mm = max_width_pt * PT_TO_MM
+        est_w_mm = _estimate_cad_text_width_mm(text, h_mm)
+        if est_w_mm > max_w_mm and est_w_mm > 0:
+            h_mm = max(min_h_mm, h_mm * (max_w_mm / est_w_mm))
+    return h_mm
+
+
 def _dxf_add_text(
     msp,
     text: str,
@@ -1384,7 +1478,9 @@ def _dxf_add_text(
     align=None,
     rotation: float = 0.0,
     x_off_mm: float = 0.0,
+    max_width_pt: Optional[float] = None,
 ):
+    """Place a single-line CAD TEXT entity in A3 millimeters with optional width auto-fit."""
     clean = str(text or "").strip()
     if not clean:
         return
@@ -1392,11 +1488,16 @@ def _dxf_add_text(
         align = TextEntityAlignment.LEFT
     x_mm = x_off_mm + x_pt * PT_TO_MM
     y_mm = y_pt * PT_TO_MM
-    h_mm = max(1.0, h_pt * PT_TO_MM * 0.78)
+    h_mm = _fit_cad_text_height_mm(clean, h_pt, max_width_pt=max_width_pt)
     ent = msp.add_text(
         clean,
         height=h_mm,
-        dxfattribs={"layer": layer, "rotation": rotation, "style": "CTR_FONT"},
+        dxfattribs={
+            "layer": layer,
+            "color": CAD_MONOCHROME_ACI,
+            "rotation": rotation,
+            "style": "CTR_FONT",
+        },
     )
     ent.set_placement((x_mm, y_mm), align=align)
 
@@ -1405,7 +1506,7 @@ def _dxf_line(msp, x1_pt: float, y1_pt: float, x2_pt: float, y2_pt: float, layer
     msp.add_line(
         (x_off_mm + x1_pt * PT_TO_MM, y1_pt * PT_TO_MM),
         (x_off_mm + x2_pt * PT_TO_MM, y2_pt * PT_TO_MM),
-        dxfattribs={"layer": layer},
+        dxfattribs={"layer": layer, "color": CAD_MONOCHROME_ACI},
     )
 
 
@@ -1417,7 +1518,7 @@ def _dxf_rect(msp, x_pt: float, y_pt: float, w_pt: float, h_pt: float, layer: st
     msp.add_lwpolyline(
         [(x1, y1), (x2, y1), (x2, y2), (x1, y2)],
         close=True,
-        dxfattribs={"layer": layer},
+        dxfattribs={"layer": layer, "color": CAD_MONOCHROME_ACI},
     )
 
 
@@ -1440,16 +1541,21 @@ def _draw_mrdl_frame_dxf(
     _dxf_line(msp, draw_left, footer_top, draw_left, PAGE_HEIGHT - MARGIN, "ALTERATION", x_off_mm)
     _dxf_add_text(
         msp, "ALTERATION", inner_x + ALT_COL_W / 2, PAGE_HEIGHT - MARGIN - 22,
-        8.5, "ALTERATION", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm,
+        8.0, "ALTERATION", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm,
+        max_width_pt=ALT_COL_W - 10.0,
     )
 
+    alt_max_w = ALT_COL_W - 8.0
     alt_y = PAGE_HEIGHT - MARGIN - 44
     for alt in alterations:
         if alt_y < footer_top + 14:
             break
         header_line = f"{str(alt.get('AltNo', '')).strip()} {str(alt.get('Date', '')).strip()}".strip()
         if header_line:
-            _dxf_add_text(msp, header_line[:18], inner_x + 4, alt_y, 6.8, "ALTERATION", TextEntityAlignment.LEFT, 0.0, x_off_mm)
+            _dxf_add_text(
+                msp, header_line[:18], inner_x + 4, alt_y, 6.2, "ALTERATION",
+                TextEntityAlignment.LEFT, 0.0, x_off_mm, max_width_pt=alt_max_w,
+            )
             alt_y -= 9
         cur_ln = ""
         for w in str(alt.get("Particulars", "")).strip().split():
@@ -1457,30 +1563,43 @@ def _draw_mrdl_frame_dxf(
                 cur_ln = f"{cur_ln} {w}".strip()
             else:
                 if alt_y > footer_top + 10:
-                    _dxf_add_text(msp, cur_ln, inner_x + 4, alt_y, 6.5, "ALTERATION", TextEntityAlignment.LEFT, 0.0, x_off_mm)
+                    _dxf_add_text(
+                        msp, cur_ln, inner_x + 4, alt_y, 6.0, "ALTERATION",
+                        TextEntityAlignment.LEFT, 0.0, x_off_mm, max_width_pt=alt_max_w,
+                    )
                     alt_y -= 8.5
                 cur_ln = w
         if cur_ln and alt_y > footer_top + 10:
-            _dxf_add_text(msp, cur_ln, inner_x + 4, alt_y, 6.5, "ALTERATION", TextEntityAlignment.LEFT, 0.0, x_off_mm)
+            _dxf_add_text(
+                msp, cur_ln, inner_x + 4, alt_y, 6.0, "ALTERATION",
+                TextEntityAlignment.LEFT, 0.0, x_off_mm, max_width_pt=alt_max_w,
+            )
             alt_y -= 8.5
         alt_sign = str(alt.get("Sign", "")).strip()
         if alt_sign and alt_y > footer_top + 10:
-            _dxf_add_text(msp, f"Sign: {alt_sign[:12]}", inner_x + 4, alt_y, 6.2, "ALTERATION", TextEntityAlignment.LEFT, 0.0, x_off_mm)
+            _dxf_add_text(
+                msp, f"Sign: {alt_sign[:12]}", inner_x + 4, alt_y, 5.8, "ALTERATION",
+                TextEntityAlignment.LEFT, 0.0, x_off_mm, max_width_pt=alt_max_w,
+            )
             alt_y -= 9
         _dxf_line(msp, inner_x + 3, alt_y + 3, draw_left - 3, alt_y + 3, "ALTERATION", x_off_mm)
         alt_y -= 7
 
-    draw_center_x = draw_left + (PAGE_WIDTH - MARGIN - draw_left) / 2
+    draw_w_pt = PAGE_WIDTH - MARGIN - draw_left
+    draw_center_x = draw_left + draw_w_pt / 2
     _dxf_add_text(
         msp, str(meta.get("HEADING", "")), draw_center_x, PAGE_HEIGHT - MARGIN - 25,
-        14.0, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm,
+        13.0, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm,
+        max_width_pt=draw_w_pt - 40.0,
     )
 
+    # SIP / PCSTE Reference line: right-aligned cleanly inside right border with width clamping
     sip_ref = str(meta.get("SIP_REF", "")).strip()
     if sip_ref:
         _dxf_add_text(
-            msp, sip_ref, PAGE_WIDTH - MARGIN - 4, footer_top + 6,
-            7.6, "TITLE_BLOCK", TextEntityAlignment.RIGHT, 0.0, x_off_mm,
+            msp, sip_ref, PAGE_WIDTH - MARGIN - 10.0, footer_top + 5.5,
+            6.5, "TITLE_BLOCK", TextEntityAlignment.RIGHT, 0.0, x_off_mm,
+            max_width_pt=draw_w_pt - 24.0,
         )
 
     _dxf_line(msp, inner_x, footer_top, PAGE_WIDTH - MARGIN, footer_top, "TITLE_BLOCK", x_off_mm)
@@ -1497,33 +1616,45 @@ def _draw_mrdl_frame_dxf(
     hdr_y = footer_top - 16
     desig_y = inner_y + 15
 
+    # Box 0: PREPARED BY
+    w0 = xs[1] - xs[0]
     _dxf_line(msp, xs[0], hdr_y, xs[1], hdr_y, "TITLE_BLOCK", x_off_mm)
-    _dxf_add_text(msp, "PREPARED BY", (xs[0] + xs[1]) / 2, hdr_y + 8, 8.2, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
-    _dxf_add_text(msp, str(meta.get("PREPARED_BY", "")), (xs[0] + xs[1]) / 2, inner_y + (FOOTER_H - 16) / 2, 8.8, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+    _dxf_add_text(msp, "PREPARED BY", (xs[0] + xs[1]) / 2, hdr_y + 8, 7.6, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=w0 - 8)
+    _dxf_add_text(msp, str(meta.get("PREPARED_BY", "")), (xs[0] + xs[1]) / 2, inner_y + (FOOTER_H - 16) / 2, 8.2, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=w0 - 10)
 
+    # Box 1: DRAWN BY
+    w1 = xs[2] - xs[1]
     _dxf_line(msp, xs[1], hdr_y, xs[2], hdr_y, "TITLE_BLOCK", x_off_mm)
     _dxf_line(msp, xs[1], desig_y, xs[2], desig_y, "TITLE_BLOCK", x_off_mm)
-    _dxf_add_text(msp, "DRAWN BY", (xs[1] + xs[2]) / 2, hdr_y + 8, 8.2, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+    _dxf_add_text(msp, "DRAWN BY", (xs[1] + xs[2]) / 2, hdr_y + 8, 7.6, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=w1 - 8)
     drawn_by = str(meta.get("DRAWN_BY", "")).strip()
     if drawn_by:
-        _dxf_add_text(msp, drawn_by[:22], (xs[1] + xs[2]) / 2, inner_y + 7.5, 7.2, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+        _dxf_add_text(msp, drawn_by[:22], (xs[1] + xs[2]) / 2, inner_y + 7.5, 6.8, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=w1 - 8)
 
-    _dxf_add_text(msp, str(meta.get("RAILWAY", "E.Co.R.")), (xs[2] + xs[3]) / 2, inner_y + FOOTER_H * 0.60, 10.5, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
-    _dxf_add_text(msp, str(meta.get("DIVISION", "DIV-KUR")), (xs[2] + xs[3]) / 2, inner_y + 8.5, 7.8, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+    # Box 2: Railway / Division
+    w2 = xs[3] - xs[2]
+    _dxf_add_text(msp, str(meta.get("RAILWAY", "E.Co.R.")), (xs[2] + xs[3]) / 2, inner_y + FOOTER_H * 0.60, 9.5, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=w2 - 6)
+    _dxf_add_text(msp, str(meta.get("DIVISION", "DIV-KUR")), (xs[2] + xs[3]) / 2, inner_y + 8.5, 7.2, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=w2 - 6)
 
-    mid_chk = xs[3] + (xs[4] - xs[3]) * 0.44
+    # Box 3: CHECKED
+    w3 = xs[4] - xs[3]
+    mid_chk = xs[3] + w3 * 0.44
     _dxf_line(msp, xs[3], hdr_y, xs[4], hdr_y, "TITLE_BLOCK", x_off_mm)
     _dxf_line(msp, xs[3], desig_y, xs[4], desig_y, "TITLE_BLOCK", x_off_mm)
     _dxf_line(msp, mid_chk, inner_y, mid_chk, hdr_y, "TITLE_BLOCK", x_off_mm)
-    _dxf_add_text(msp, "CHECKED", (xs[3] + xs[4]) / 2, hdr_y + 8, 7.5, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
-    _dxf_add_text(msp, str(meta.get("CHECKED_1", ""))[:18], (xs[3] + mid_chk) / 2, inner_y + 7.5, 6.8, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
-    _dxf_add_text(msp, str(meta.get("CHECKED_2", ""))[:20], (mid_chk + xs[4]) / 2, inner_y + 7.5, 6.8, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+    _dxf_add_text(msp, "CHECKED", (xs[3] + xs[4]) / 2, hdr_y + 8, 7.2, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=w3 - 8)
+    _dxf_add_text(msp, str(meta.get("CHECKED_1", ""))[:18], (xs[3] + mid_chk) / 2, inner_y + 7.5, 6.4, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=(mid_chk - xs[3]) - 6)
+    _dxf_add_text(msp, str(meta.get("CHECKED_2", ""))[:20], (mid_chk + xs[4]) / 2, inner_y + 7.5, 6.4, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=(xs[4] - mid_chk) - 6)
 
+    # Box 4: APPROVED
+    w4 = xs[5] - xs[4]
     _dxf_line(msp, xs[4], hdr_y, xs[5], hdr_y, "TITLE_BLOCK", x_off_mm)
     _dxf_line(msp, xs[4], desig_y, xs[5], desig_y, "TITLE_BLOCK", x_off_mm)
-    _dxf_add_text(msp, "APPROVED", (xs[4] + xs[5]) / 2, hdr_y + 8, 7.5, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
-    _dxf_add_text(msp, str(meta.get("APPROVED_BY", ""))[:24], (xs[4] + xs[5]) / 2, inner_y + 7.5, 6.8, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+    _dxf_add_text(msp, "APPROVED", (xs[4] + xs[5]) / 2, hdr_y + 8, 7.2, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=w4 - 8)
+    _dxf_add_text(msp, str(meta.get("APPROVED_BY", ""))[:24], (xs[4] + xs[5]) / 2, inner_y + 7.5, 6.4, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=w4 - 8)
 
+    # Box 5: LOCATION & TITLE
+    w5 = xs[6] - xs[5]
     cx5 = (xs[5] + xs[6]) / 2
     loc_line = str(meta.get("LOCATION", "")).strip()
     title_raw = str(meta.get("TITLE", "CABLE LAYOUT & TERMINATION DETAILS")).strip()
@@ -1534,25 +1665,37 @@ def _draw_mrdl_frame_dxf(
         title_lines = [loc_line, title_raw]
     start_ty = footer_top - 19
     for idx_l, tline in enumerate(title_lines[:3]):
-        _dxf_add_text(msp, tline[:28], cx5, start_ty - idx_l * 14, 8.2, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+        _dxf_add_text(msp, tline[:28], cx5, start_ty - idx_l * 14, 7.6, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=w5 - 10)
 
-    _dxf_add_text(msp, str(meta.get("STATION", "")), (xs[6] + xs[7]) / 2, inner_y + FOOTER_H / 2, 12.0, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+    # Box 6: STATION
+    w6 = xs[7] - xs[6]
+    _dxf_add_text(msp, str(meta.get("STATION", "")), (xs[6] + xs[7]) / 2, inner_y + FOOTER_H / 2, 11.0, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=w6 - 10)
 
+    # Box 7: SH NO / DRG NO / DRG SUB
+    w7 = xs[8] - xs[7]
     _dxf_line(msp, xs[7], footer_top - 14, xs[8], footer_top - 14, "TITLE_BLOCK", x_off_mm)
     _dxf_line(msp, xs[7], inner_y + 24, xs[8], inner_y + 24, "TITLE_BLOCK", x_off_mm)
-    _dxf_add_text(msp, f"SH NO : {meta.get('SHEET', '')}", xs[7] + 4, footer_top - 7, 7.0, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_LEFT, 0.0, x_off_mm)
+    _dxf_add_text(msp, f"SH NO : {meta.get('SHEET', '')}", xs[7] + 4, footer_top - 7, 6.6, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_LEFT, 0.0, x_off_mm, max_width_pt=w7 - 8)
 
     drg_no = str(meta.get("DRG_NO", "")).strip()
     if len(drg_no) > 13 and "." in drg_no:
         split_at = drg_no.rfind(".", 0, 14) + 1
-        _dxf_add_text(msp, drg_no[:split_at], xs[7] + 3, footer_top - 24, 8.0, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_LEFT, 0.0, x_off_mm)
-        _dxf_add_text(msp, drg_no[split_at:], xs[7] + 3, footer_top - 36, 8.0, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_LEFT, 0.0, x_off_mm)
+        _dxf_add_text(msp, drg_no[:split_at], xs[7] + 4, footer_top - 24, 7.2, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_LEFT, 0.0, x_off_mm, max_width_pt=w7 - 8)
+        _dxf_add_text(msp, drg_no[split_at:], xs[7] + 4, footer_top - 36, 7.2, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_LEFT, 0.0, x_off_mm, max_width_pt=w7 - 8)
     else:
-        _dxf_add_text(msp, drg_no, xs[7] + 3, footer_top - 30, 8.0, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_LEFT, 0.0, x_off_mm)
-    _dxf_add_text(msp, str(meta.get("DRG_SUB", "OD")), xs[7] + 8, inner_y + 12, 8.2, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_LEFT, 0.0, x_off_mm)
+        _dxf_add_text(msp, drg_no, xs[7] + 4, footer_top - 30, 7.2, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_LEFT, 0.0, x_off_mm, max_width_pt=w7 - 8)
+    _dxf_add_text(msp, str(meta.get("DRG_SUB", "OD")), xs[7] + 6, inner_y + 12, 7.6, "TITLE_BLOCK", TextEntityAlignment.MIDDLE_LEFT, 0.0, x_off_mm, max_width_pt=w7 - 12)
 
 
-def _draw_ara_pin_dxf(msp, cx_pt: float, cy_bottom_pt: float, pin_num: int, pin_h_pt: float = 24.0, x_off_mm: float = 0.0):
+def _draw_ara_pin_dxf(
+    msp,
+    cx_pt: float,
+    cy_bottom_pt: float,
+    pin_num: int,
+    pin_h_pt: float = 24.0,
+    x_off_mm: float = 0.0,
+    pin_pitch: float = 26.8,
+):
     half_w = 2.6
     r_screw = 1.9
     cy_top = cy_bottom_pt + pin_h_pt
@@ -1561,20 +1704,24 @@ def _draw_ara_pin_dxf(msp, cx_pt: float, cy_bottom_pt: float, pin_num: int, pin_
     y_bot_mm = cy_bottom_pt * PT_TO_MM
     y_top_mm = cy_top * PT_TO_MM
     hw_mm = half_w * PT_TO_MM
+    attr = {"layer": "TERMINALS", "color": CAD_MONOCHROME_ACI}
 
-    msp.add_line((cx_mm - hw_mm, y_bot_mm), (cx_mm - hw_mm, y_top_mm), dxfattribs={"layer": "TERMINALS"})
-    msp.add_line((cx_mm + hw_mm, y_bot_mm), (cx_mm + hw_mm, y_top_mm), dxfattribs={"layer": "TERMINALS"})
-    msp.add_arc((cx_mm, y_top_mm), radius=hw_mm, start_angle=0, end_angle=180, dxfattribs={"layer": "TERMINALS"})
-    msp.add_arc((cx_mm, y_bot_mm), radius=hw_mm, start_angle=180, end_angle=360, dxfattribs={"layer": "TERMINALS"})
+    msp.add_line((cx_mm - hw_mm, y_bot_mm), (cx_mm - hw_mm, y_top_mm), dxfattribs=attr)
+    msp.add_line((cx_mm + hw_mm, y_bot_mm), (cx_mm + hw_mm, y_top_mm), dxfattribs=attr)
+    msp.add_arc((cx_mm, y_top_mm), radius=hw_mm, start_angle=0, end_angle=180, dxfattribs=attr)
+    msp.add_arc((cx_mm, y_bot_mm), radius=hw_mm, start_angle=180, end_angle=360, dxfattribs=attr)
 
-    msp.add_circle((cx_mm, y_top_mm), radius=r_screw * PT_TO_MM, dxfattribs={"layer": "TERMINALS"})
-    msp.add_circle((cx_mm, y_bot_mm), radius=r_screw * PT_TO_MM, dxfattribs={"layer": "TERMINALS"})
-    msp.add_circle((cx_mm, y_top_mm), radius=0.65 * PT_TO_MM, dxfattribs={"layer": "TERMINALS"})
-    msp.add_circle((cx_mm, y_bot_mm), radius=0.65 * PT_TO_MM, dxfattribs={"layer": "TERMINALS"})
+    msp.add_circle((cx_mm, y_top_mm), radius=r_screw * PT_TO_MM, dxfattribs=attr)
+    msp.add_circle((cx_mm, y_bot_mm), radius=r_screw * PT_TO_MM, dxfattribs=attr)
+    msp.add_circle((cx_mm, y_top_mm), radius=0.65 * PT_TO_MM, dxfattribs=attr)
+    msp.add_circle((cx_mm, y_bot_mm), radius=0.65 * PT_TO_MM, dxfattribs=attr)
 
+    # Shift rotated pin number clearly left of the terminal capsule so it never touches the rail
+    num_offset = min(7.6, max(5.8, pin_pitch * 0.28))
     _dxf_add_text(
-        msp, f"{pin_num:02d}", cx_pt - 5.2, cy_bottom_pt + pin_h_pt / 2,
-        6.5, "PIN_NUMBERS", TextEntityAlignment.MIDDLE_CENTER, 90.0, x_off_mm,
+        msp, f"{pin_num:02d}", cx_pt - num_offset, cy_bottom_pt + pin_h_pt / 2,
+        5.4, "PIN_NUMBERS", TextEntityAlignment.MIDDLE_CENTER, 90.0, x_off_mm,
+        max_width_pt=pin_h_pt - 4.0,
     )
 
 
@@ -1592,7 +1739,8 @@ def _draw_symbol_vector_dxf(
     _dxf_rect(msp, x0 + 1.5, y_bot_pt + 1.5, max(2.0, box_w_pt - 3.0), max(2.0, box_h_pt - 3.0), "SYMBOLS", x_off_mm)
     _dxf_add_text(
         msp, sym_label[:14], x_mid_pt, y_bot_pt + box_h_pt / 2,
-        6.2, "SYMBOLS", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm,
+        5.8, "SYMBOLS", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm,
+        max_width_pt=max(6.0, box_w_pt - 6.0),
     )
 
 
@@ -1606,13 +1754,15 @@ def _draw_ctr_row_dxf(
     available_symbol_keys: List[str],
     symbol_placement: str = "replace",
     x_off_mm: float = 0.0,
+    group_style: str = "detached_bracket",
 ):
     pin_h = 24.0
     pin_top_y = row_y + pin_h
 
     _dxf_add_text(
         msp, str(row_id), strip_x - 38, row_y + pin_h / 2,
-        11.0, "TEXT_FUNCTION", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm,
+        10.5, "TEXT_FUNCTION", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm,
+        max_width_pt=28.0,
     )
 
     def pin_x(n: int) -> float:
@@ -1642,66 +1792,106 @@ def _draw_ctr_row_dxf(
 
     for n in sorted(active_pins):
         if n not in replaced_pins:
-            _draw_ara_pin_dxf(msp, pin_x(n), row_y, n, pin_h, x_off_mm)
+            _draw_ara_pin_dxf(msp, pin_x(n), row_y, n, pin_h, x_off_mm, pin_pitch=pin_pitch)
 
     for r, s, e, func_text, sym_key in row_entries:
         is_looped = bool(r.get("Looped", False))
         x_s, x_e = pin_x(s), pin_x(e)
         x_mid = (x_s + x_e) / 2
+        slot_w = max(pin_pitch - 3.0, (e - s + 1) * pin_pitch - 4.0)
         span_w = max(pin_pitch * 0.85, (x_e - x_s) + pin_pitch * 0.55)
         lines = [ln.strip() for ln in func_text.split("\n") if ln.strip()]
 
         if sym_key is not None and symbol_placement == "replace":
             _draw_symbol_vector_dxf(msp, sym_key, x_mid, row_y, span_w, pin_h, x_off_mm)
             term_tag = f"{s:02d}" if s == e else f"{s:02d}-{e:02d}"
-            _dxf_add_text(msp, term_tag, x_mid, row_y - 4.2, 5.8, "PIN_NUMBERS", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+            _dxf_add_text(
+                msp, term_tag, x_mid, row_y - 5.2, 4.8, "PIN_NUMBERS",
+                TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=slot_w,
+            )
             for idx_l, ln in enumerate(reversed(lines)):
-                _dxf_add_text(msp, ln, x_mid, pin_top_y + 6.5 + idx_l * 8.2, 6.8, "TEXT_FUNCTION", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+                _dxf_add_text(
+                    msp, ln, x_mid, pin_top_y + 7.5 + idx_l * 7.6, 5.8, "TEXT_FUNCTION",
+                    TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=slot_w,
+                )
             continue
 
         if sym_key is not None and symbol_placement == "above":
-            sym_y = pin_top_y + 4.5
-            sym_h = 15.0
+            sym_y = pin_top_y + 5.5
+            sym_h = 14.5
             _draw_symbol_vector_dxf(msp, sym_key, x_mid, sym_y, span_w, sym_h, x_off_mm)
             if is_looped and e > s:
-                _dxf_line(msp, x_s + 2.6, row_y + 1.5, x_e - 2.6, row_y + 1.5, "LOOP_JUMPERS", x_off_mm)
+                _dxf_line(msp, x_s + 2.4, row_y + 0.5, x_e - 2.4, row_y + 0.5, "LOOP_JUMPERS", x_off_mm)
             if e > s:
                 for idx_l, ln in enumerate(reversed(lines)):
-                    _dxf_add_text(msp, ln, x_mid, sym_y + sym_h + 5.5 + idx_l * 8.2, 6.8, "TEXT_FUNCTION", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+                    _dxf_add_text(
+                        msp, ln, x_mid, sym_y + sym_h + 5.0 + idx_l * 7.6, 5.8, "TEXT_FUNCTION",
+                        TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=slot_w,
+                    )
             else:
-                _dxf_add_text(msp, func_text.replace("\n", " "), x_s, sym_y + sym_h + 4.0, 6.8, "TEXT_FUNCTION", TextEntityAlignment.MIDDLE_LEFT, 90.0, x_off_mm)
+                _dxf_add_text(
+                    msp, func_text.replace("\n", " "), x_s, sym_y + sym_h + 4.5, 5.8, "TEXT_FUNCTION",
+                    TextEntityAlignment.MIDDLE_LEFT, 90.0, x_off_mm, max_width_pt=24.0,
+                )
             continue
 
         if e > s:
-            br_y = pin_top_y + 6.0
-            _dxf_line(msp, x_s, pin_top_y + 2.6, x_s, br_y, "BRACKETS", x_off_mm)
-            _dxf_line(msp, x_s, br_y, x_e, br_y, "BRACKETS", x_off_mm)
-            _dxf_line(msp, x_e, br_y, x_e, pin_top_y + 2.6, "BRACKETS", x_off_mm)
+            pad_x = min(3.8, pin_pitch * 0.16)
+            bx1, bx2 = x_s - pad_x, x_e + pad_x
+            if group_style == "horizontal_bar":
+                br_y = pin_top_y + 7.5
+                _dxf_line(msp, bx1, br_y, bx2, br_y, "BRACKETS", x_off_mm)
+            else:
+                br_y = pin_top_y + 8.6
+                tick_bottom = pin_top_y + 5.8
+                _dxf_line(msp, bx1, tick_bottom, bx1, br_y, "BRACKETS", x_off_mm)
+                _dxf_line(msp, bx1, br_y, bx2, br_y, "BRACKETS", x_off_mm)
+                _dxf_line(msp, bx2, br_y, bx2, tick_bottom, "BRACKETS", x_off_mm)
 
             if is_looped:
-                _dxf_line(msp, x_s + 2.6, row_y + 1.5, x_e - 2.6, row_y + 1.5, "LOOP_JUMPERS", x_off_mm)
+                _dxf_line(msp, x_s + 2.4, row_y + 0.5, x_e - 2.4, row_y + 0.5, "LOOP_JUMPERS", x_off_mm)
 
             for idx_l, ln in enumerate(reversed(lines)):
-                _dxf_add_text(msp, ln, x_mid, br_y + 6.0 + idx_l * 8.2, 6.8, "TEXT_FUNCTION", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+                _dxf_add_text(
+                    msp, ln, x_mid, br_y + 5.4 + idx_l * 7.6, 5.8, "TEXT_FUNCTION",
+                    TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=slot_w,
+                )
         else:
+            # Single-pin vertical label placed clearly above capsule top (pin_top_y + 2.6)
             _dxf_add_text(
-                msp, func_text.replace("\n", " "), x_s, pin_top_y + 6.5,
-                6.8, "TEXT_FUNCTION", TextEntityAlignment.MIDDLE_LEFT, 90.0, x_off_mm,
+                msp, func_text.replace("\n", " "), x_s, pin_top_y + 8.5,
+                5.8, "TEXT_FUNCTION", TextEntityAlignment.MIDDLE_LEFT, 90.0, x_off_mm,
+                max_width_pt=28.0,
             )
 
+    # Shared GroupHeaders sitting cleanly above 2-line circuit labels
     for gh_text, gs, ge in compute_contiguous_spans(sorted_df, "GroupHeader"):
         x_mid = (pin_x(gs) + pin_x(ge)) / 2
+        gh_max_w = max(pin_pitch * 2.0, (ge - gs + 1) * pin_pitch - 4.0)
         lines = [ln.strip() for ln in gh_text.split("\n") if ln.strip()]
         for idx_l, ln in enumerate(reversed(lines)):
-            _dxf_add_text(msp, ln, x_mid, pin_top_y + 23.0 + idx_l * 8.2, 6.8, "TEXT_FUNCTION", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+            _dxf_add_text(
+                msp, ln, x_mid, pin_top_y + 27.5 + idx_l * 7.6, 5.8, "TEXT_FUNCTION",
+                TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=gh_max_w,
+            )
 
-    bus_y = row_y - 9.0
+    # Bottom cable grouping indicator & centered cable detail text
+    bus_y = row_y - 11.5
+    pad_cx = min(4.2, pin_pitch * 0.18)
     for cd_text, cs, ce in compute_contiguous_spans(sorted_df, "CableDetail"):
-        x1, x2 = pin_x(cs), pin_x(ce)
-        _dxf_line(msp, x1, row_y - 2.6, x1, bus_y, "BRACKETS", x_off_mm)
-        _dxf_line(msp, x1, bus_y, x2, bus_y, "BRACKETS", x_off_mm)
-        _dxf_line(msp, x2, bus_y, x2, row_y - 2.6, "BRACKETS", x_off_mm)
-        _dxf_add_text(msp, cd_text, (x1 + x2) / 2, bus_y - 8.5, 7.2, "TEXT_CABLE", TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm)
+        x1, x2 = pin_x(cs) - pad_cx, pin_x(ce) + pad_cx
+        if group_style == "horizontal_bar":
+            _dxf_line(msp, x1, bus_y, x2, bus_y, "BRACKETS", x_off_mm)
+        else:
+            tick_top = row_y - 8.5
+            _dxf_line(msp, x1, tick_top, x1, bus_y, "BRACKETS", x_off_mm)
+            _dxf_line(msp, x1, bus_y, x2, bus_y, "BRACKETS", x_off_mm)
+            _dxf_line(msp, x2, bus_y, x2, tick_top, "BRACKETS", x_off_mm)
+        span_avail_w = max((x2 - x1) - 6.0, 90.0)
+        _dxf_add_text(
+            msp, cd_text, (x1 + x2) / 2, bus_y - 7.5, 6.2, "TEXT_CABLE",
+            TextEntityAlignment.MIDDLE_CENTER, 0.0, x_off_mm, max_width_pt=span_avail_w,
+        )
 
 
 def build_ctr_dxf_document(
@@ -1710,6 +1900,7 @@ def build_ctr_dxf_document(
     alterations: Optional[List[Dict[str, str]]] = None,
     symbol_placement: str = "replace",
     dxf_version: str = "R2010",
+    group_style: str = "detached_bracket",
 ):
     if not HAS_EZDXF:
         raise RuntimeError("ezdxf is not installed. Add `ezdxf>=1.3.0` to requirements.txt.")
@@ -1721,19 +1912,7 @@ def build_ctr_dxf_document(
     if "CTR_FONT" not in doc.styles:
         doc.styles.add("CTR_FONT", font="arial.ttf")
 
-    layer_defs = [
-        ("BORDER", 7),
-        ("TITLE_BLOCK", 7),
-        ("ALTERATION", 7),
-        ("TERMINALS", 7),
-        ("PIN_NUMBERS", 5),
-        ("BRACKETS", 7),
-        ("LOOP_JUMPERS", 1),
-        ("TEXT_FUNCTION", 7),
-        ("TEXT_CABLE", 3),
-        ("SYMBOLS", 6),
-    ]
-    for lname, aci_color in layer_defs:
+    for lname, aci_color in CAD_LAYER_COLORS.items():
         if lname not in doc.layers:
             doc.layers.add(lname, color=aci_color)
 
@@ -1775,6 +1954,7 @@ def build_ctr_dxf_document(
                 available_symbol_keys=available_symbol_keys,
                 symbol_placement=symbol_placement,
                 x_off_mm=x_off_mm,
+                group_style=group_style,
             )
             current_y -= row_pitch
 
@@ -1789,6 +1969,7 @@ def generate_ctr_dxf_bytes(
     alterations: Optional[List[Dict[str, str]]] = None,
     symbol_placement: str = "replace",
     dxf_version: str = "R2010",
+    group_style: str = "detached_bracket",
 ) -> bytes:
     doc = build_ctr_dxf_document(
         sheets=sheets,
@@ -1796,13 +1977,243 @@ def generate_ctr_dxf_bytes(
         alterations=alterations,
         symbol_placement=symbol_placement,
         dxf_version=dxf_version,
+        group_style=group_style,
     )
     stream = io.StringIO()
     doc.write(stream)
     return stream.getvalue().encode("utf-8")
 
 
+def _safe_callable_kwargs(fn, candidate_kwargs: Dict[str, object]) -> Dict[str, object]:
+    """Filter keyword arguments to those accepted by fn (supports version differences cleanly)."""
+    try:
+        sig = inspect.signature(fn)
+        params = sig.parameters
+        if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+            return dict(candidate_kwargs)
+        return {k: v for k, v in candidate_kwargs.items() if k in params}
+    except (TypeError, ValueError):
+        return dict(candidate_kwargs)
+
+
+def _ezdwg_add_line_safe(msp, p1: Tuple[float, float], p2: Tuple[float, float], layer: str, color_idx: int):
+    kw = _safe_callable_kwargs(msp.add_line, {"layer": layer, "color_index": color_idx})
+    try:
+        msp.add_line(p1, p2, **kw)
+    except TypeError:
+        msp.add_line(p1, p2)
+
+
+def _ezdwg_add_arc_safe(
+    msp,
+    center: Tuple[float, float],
+    radius: float,
+    start_angle: float,
+    end_angle: float,
+    layer: str,
+    color_idx: int,
+):
+    """Add an arc to ezdwg modelspace, adapting to end_angle vs sweep_angle or polyline fallback."""
+    sweep = (end_angle - start_angle) % 360.0
+    if sweep == 0.0:
+        sweep = 360.0
+
+    if hasattr(msp, "add_arc"):
+        try:
+            sig = inspect.signature(msp.add_arc)
+            pnames = set(sig.parameters.keys())
+            base_kw = _safe_callable_kwargs(msp.add_arc, {"layer": layer, "color_index": color_idx})
+            if "end_angle" in pnames:
+                msp.add_arc(center, radius, start_angle=start_angle, end_angle=end_angle, **base_kw)
+                return
+            if "sweep_angle" in pnames:
+                msp.add_arc(center, radius, start_angle=start_angle, sweep_angle=sweep, **base_kw)
+                return
+            try:
+                msp.add_arc(center, radius, start_angle, end_angle, **base_kw)
+                return
+            except TypeError:
+                msp.add_arc(center, radius, start_angle, end_angle)
+                return
+        except Exception:
+            pass
+
+    steps = 12
+    cx, cy = center
+    prev = None
+    for i in range(steps + 1):
+        ang = math.radians(start_angle + sweep * (i / steps))
+        pt = (cx + radius * math.cos(ang), cy + radius * math.sin(ang))
+        if prev is not None:
+            _ezdwg_add_line_safe(msp, prev, pt, layer, color_idx)
+        prev = pt
+
+
+def _export_dxf_doc_via_ezdwg(doc, dwg_path: str, dwg_version: str = "R2000") -> str:
+    """Translate our ezdxf CTR document into a monochrome binary AutoCAD .DWG via native ezdwg."""
+    ver_map = {
+        "R2000": "AC1015",
+        "AC1015": "AC1015",
+        "R2018": "AC1032",
+        "AC1032": "AC1032",
+    }
+    target_code = ver_map.get(str(dwg_version).upper(), "AC1015")
+
+    try:
+        dwg = ezdwg.new(target_code)
+    except Exception:
+        dwg = ezdwg.new()
+        target_code = "AC1015"
+
+    # Register all CAD layers using single monochrome ACI 7 (White/Black — identical to TERMINALS)
+    if hasattr(dwg, "layers"):
+        for lname in CAD_LAYER_COLORS:
+            try:
+                dwg.layers[lname] = {"color_index": CAD_MONOCHROME_ACI}
+            except Exception:
+                try:
+                    if hasattr(dwg.layers, "add"):
+                        dwg.layers.add(lname, color=CAD_MONOCHROME_ACI)
+                except Exception:
+                    pass
+
+    msp_out = dwg.modelspace()
+    msp_in = doc.modelspace()
+
+    # Inspect add_text once to detect whether ezdwg natively accepts alignment parameters
+    try:
+        add_text_params = set(inspect.signature(msp_out.add_text).parameters.keys())
+    except (TypeError, ValueError):
+        add_text_params = set()
+    has_native_align = {"halign", "valign"}.issubset(add_text_params)
+
+    for ent in msp_in:
+        etype = ent.dxftype()
+        layer = str(getattr(ent.dxf, "layer", "0") or "0")
+        color_idx = CAD_MONOCHROME_ACI
+
+        if etype == "LINE":
+            p1 = (float(ent.dxf.start.x), float(ent.dxf.start.y))
+            p2 = (float(ent.dxf.end.x), float(ent.dxf.end.y))
+            _ezdwg_add_line_safe(msp_out, p1, p2, layer, color_idx)
+
+        elif etype == "CIRCLE":
+            center = (float(ent.dxf.center.x), float(ent.dxf.center.y))
+            radius = float(ent.dxf.radius)
+            kw = _safe_callable_kwargs(msp_out.add_circle, {"layer": layer, "color_index": color_idx})
+            try:
+                msp_out.add_circle(center, radius=radius, **kw)
+            except TypeError:
+                try:
+                    msp_out.add_circle(center, radius, **kw)
+                except TypeError:
+                    msp_out.add_circle(center, radius)
+
+        elif etype == "ARC":
+            center = (float(ent.dxf.center.x), float(ent.dxf.center.y))
+            radius = float(ent.dxf.radius)
+            sa = float(ent.dxf.start_angle)
+            ea = float(ent.dxf.end_angle)
+            _ezdwg_add_arc_safe(msp_out, center, radius, sa, ea, layer, color_idx)
+
+        elif etype == "LWPOLYLINE":
+            pts = [(float(p[0]), float(p[1])) for p in ent.get_points("xy")]
+            if len(pts) < 2:
+                continue
+            is_closed = bool(ent.closed)
+            wrote_poly = False
+            if hasattr(msp_out, "add_lwpolyline"):
+                try:
+                    kw = _safe_callable_kwargs(
+                        msp_out.add_lwpolyline,
+                        {"closed": is_closed, "close": is_closed, "layer": layer, "color_index": color_idx},
+                    )
+                    msp_out.add_lwpolyline(pts, **kw)
+                    wrote_poly = True
+                except Exception:
+                    wrote_poly = False
+            if not wrote_poly:
+                for i in range(len(pts) - 1):
+                    _ezdwg_add_line_safe(msp_out, pts[i], pts[i + 1], layer, color_idx)
+                if is_closed and len(pts) > 2:
+                    _ezdwg_add_line_safe(msp_out, pts[-1], pts[0], layer, color_idx)
+
+        elif etype == "TEXT":
+            text_val = str(getattr(ent.dxf, "text", "") or "").strip()
+            if not text_val:
+                continue
+            h = float(getattr(ent.dxf, "height", 2.5) or 2.5)
+            rot = float(getattr(ent.dxf, "rotation", 0.0) or 0.0)
+            halign = int(getattr(ent.dxf, "halign", 0) or 0)
+            valign = int(getattr(ent.dxf, "valign", 0) or 0)
+
+            if (halign != 0 or valign != 0) and ent.dxf.hasattr("align_point"):
+                ax, ay = float(ent.dxf.align_point.x), float(ent.dxf.align_point.y)
+            else:
+                ax, ay = float(ent.dxf.insert.x), float(ent.dxf.insert.y)
+
+            if has_native_align and (halign != 0 or valign != 0):
+                # Use native AutoCAD text alignment when exposed by ezdwg
+                candidate = {
+                    "height": h,
+                    "rotation": rot,
+                    "layer": layer,
+                    "color_index": color_idx,
+                    "halign": halign,
+                    "valign": valign,
+                    "align_point": (ax, ay),
+                }
+                kw = _safe_callable_kwargs(msp_out.add_text, candidate)
+                try:
+                    msp_out.add_text(text_val, (ax, ay), **kw)
+                    continue
+                except Exception:
+                    pass
+
+            # Calibrated SHX/Standard font left-baseline conversion for exact centering & right-alignment
+            est_w = _estimate_cad_text_width_mm(text_val, h)
+            if halign in (1, 4):
+                dx = -est_w / 2.0
+            elif halign == 2:
+                dx = -est_w
+            else:
+                dx = 0.0
+
+            if valign == 2:
+                dy = -h * 0.50
+            elif valign == 3:
+                dy = -h
+            else:
+                dy = 0.0
+
+            rad = math.radians(rot)
+            ix = ax + dx * math.cos(rad) - dy * math.sin(rad)
+            iy = ay + dx * math.sin(rad) + dy * math.cos(rad)
+
+            kw = _safe_callable_kwargs(
+                msp_out.add_text,
+                {"height": h, "rotation": rot, "layer": layer, "color_index": color_idx},
+            )
+            try:
+                msp_out.add_text(text_val, (ix, iy), **kw)
+            except TypeError:
+                try:
+                    msp_out.add_text(text_val, (ix, iy), height=h, rotation=rot)
+                except TypeError:
+                    msp_out.add_text(text_val, (ix, iy), height=h)
+
+    if hasattr(dwg, "save"):
+        dwg.save(dwg_path)
+    elif hasattr(dwg, "saveas"):
+        dwg.saveas(dwg_path)
+    else:
+        raise RuntimeError("ezdwg document object has neither save() nor saveas().")
+
+    return target_code
+
+
 def detect_dwg_backend(custom_odafc_path: str = "") -> Tuple[Optional[str], str]:
+    """Detect available binary .DWG writer (ODA File Converter -> LibreDWG -> native ezdwg)."""
     if not HAS_EZDXF:
         return None, "Python package `ezdxf` is not installed."
 
@@ -1832,7 +2243,10 @@ def detect_dwg_backend(custom_odafc_path: str = "") -> Tuple[Optional[str], str]
     if dxf2dwg_bin:
         return "libredwg", f"LibreDWG dxf2dwg ({dxf2dwg_bin})"
 
-    return None, "No local DWG binary converter detected (ODA File Converter or LibreDWG dxf2dwg)."
+    if HAS_EZDWG:
+        return "ezdwg", "Native Python/Rust DWG Writer (`ezdwg` — cloud-ready)"
+
+    return None, "No DWG writer found. Add `ezdwg` to requirements.txt (or install ODA File Converter locally)."
 
 
 def generate_ctr_dwg_bytes(
@@ -1840,8 +2254,9 @@ def generate_ctr_dwg_bytes(
     available_symbol_keys: List[str],
     alterations: Optional[List[Dict[str, str]]] = None,
     symbol_placement: str = "replace",
-    dwg_version: str = "R2018",
+    dwg_version: str = "R2000",
     custom_odafc_path: str = "",
+    group_style: str = "detached_bracket",
 ) -> Tuple[Optional[bytes], str]:
     backend, info = detect_dwg_backend(custom_odafc_path)
     if backend is None:
@@ -1853,6 +2268,7 @@ def generate_ctr_dwg_bytes(
         alterations=alterations,
         symbol_placement=symbol_placement,
         dxf_version="R2010",
+        group_style=group_style,
     )
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -1883,6 +2299,16 @@ def generate_ctr_dwg_bytes(
             except Exception as exc:
                 return None, f"LibreDWG dxf2dwg error: {exc}"
 
+        if backend == "ezdwg":
+            try:
+                used_ver = _export_dxf_doc_via_ezdwg(doc, dwg_path, dwg_version=dwg_version)
+                if os.path.isfile(dwg_path) and os.path.getsize(dwg_path) > 0:
+                    with open(dwg_path, "rb") as f:
+                        return f.read(), f"Exported native binary DWG ({used_ver}) via ezdwg."
+                return None, "ezdwg finished without writing output bytes."
+            except Exception as exc:
+                return None, f"ezdwg export error: {exc}"
+
     return None, "Unable to export DWG."
 
 
@@ -1897,10 +2323,12 @@ def _init_session_state():
         "alterations": normalize_alterations_df([]),
         "symbols": {},
         "symbol_placement": "replace",
+        "group_style": "detached_bracket",
         "layout_mode": "Side-by-Side (Editor | Preview)",
         "show_preview": True,
         "preview_quality": "Standard (Fast)",
         "odafc_path": "",
+        "dwg_version": "R2000",
         "last_upload_sig": None,
         "data_version": 0,
         "selected_sheet_idx": 0,
@@ -1936,17 +2364,339 @@ def _commit_sheet_edits_on_switch(new_idx: int):
 
 
 # ---------------------------------------------------------------------------
-# Streamlit UI (Left Sidebar Controls + Clean Collapsible Main Workspace)
+# Row & Sheet Helper Actions (for Left Structural Navigator & Top Ribbon)
+# ---------------------------------------------------------------------------
+def _next_sheet_number() -> str:
+    nums = []
+    for m, _ in st.session_state.get("sheets", []):
+        digits = re.findall(r"\d+", str(m.get("SHEET", "")))
+        if digits:
+            nums.append(int(digits[-1]))
+    nxt = (max(nums) + 1) if nums else 1
+    return f"{nxt:03d}"
+
+
+def _add_new_sheet():
+    sh_no = _next_sheet_number()
+    new_meta = dict(DEFAULT_META)
+    new_meta["SHEET"] = sh_no
+    new_meta["HEADING"] = f"CTR SHEET {sh_no}"
+    new_meta["FILENAME"] = f"Sheet_{sh_no}"
+    new_df = normalize_editor_df(pd.DataFrame(columns=TERMINAL_COLUMNS))
+    st.session_state["base_sheets"].append((dict(new_meta), new_df.copy()))
+    st.session_state["sheets"].append((dict(new_meta), new_df.copy()))
+    new_idx = len(st.session_state["sheets"]) - 1
+    st.session_state["selected_sheet_idx"] = new_idx
+    st.session_state["prev_sheet_idx"] = new_idx
+    st.session_state["data_version"] += 1
+
+
+def _duplicate_current_sheet(idx: int):
+    if not (0 <= idx < len(st.session_state["sheets"])):
+        return
+    m, df = st.session_state["sheets"][idx]
+    sh_no = _next_sheet_number()
+    dup_meta = dict(m)
+    dup_meta["SHEET"] = sh_no
+    dup_meta["FILENAME"] = f"{m.get('FILENAME', 'Sheet')}_copy"
+    dup_df = normalize_editor_df(df)
+    st.session_state["base_sheets"].append((dict(dup_meta), dup_df.copy()))
+    st.session_state["sheets"].append((dict(dup_meta), dup_df.copy()))
+    new_idx = len(st.session_state["sheets"]) - 1
+    st.session_state["selected_sheet_idx"] = new_idx
+    st.session_state["prev_sheet_idx"] = new_idx
+    st.session_state["data_version"] += 1
+
+
+def _commit_df_mutation(sheet_idx: int, new_meta: Dict[str, str], new_df: pd.DataFrame):
+    """Persist programmatic row/circuit edits into both base_sheets and sheets and bump editor key."""
+    norm = normalize_editor_df(new_df)
+    st.session_state["base_sheets"][sheet_idx] = (dict(new_meta), norm.copy())
+    st.session_state["sheets"][sheet_idx] = (dict(new_meta), norm.copy())
+    st.session_state["data_version"] += 1
+
+
+def _next_row_label(existing_ids: List[str]) -> str:
+    used = {str(x).strip().upper() for x in existing_ids if str(x).strip()}
+    for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZ":
+        if ch not in used:
+            return ch
+    n = 1
+    while f"R{n}" in used:
+        n += 1
+    return f"R{n}"
+
+
+def _reorder_row_id(df: pd.DataFrame, target_row_id: str, direction: int) -> pd.DataFrame:
+    """Move all entries belonging to target_row_id up (-1) or down (+1) in RowID display order."""
+    norm = normalize_editor_df(df)
+    row_order = []
+    for rid in norm["RowID"]:
+        if rid and rid not in row_order:
+            row_order.append(rid)
+    if target_row_id not in row_order:
+        return norm
+    pos = row_order.index(target_row_id)
+    new_pos = pos + direction
+    if not (0 <= new_pos < len(row_order)):
+        return norm
+    row_order[pos], row_order[new_pos] = row_order[new_pos], row_order[pos]
+    chunks = [norm[norm["RowID"] == rid] for rid in row_order]
+    leftovers = norm[~norm["RowID"].isin(row_order)]
+    if not leftovers.empty:
+        chunks.append(leftovers)
+    return pd.concat(chunks, ignore_index=True)
+
+
+def _merge_row_edits(full_df: pd.DataFrame, focus_row: str, edited_sub_df: pd.DataFrame) -> pd.DataFrame:
+    """Merge edits made to a single filtered RowID back into the full sheet DataFrame cleanly."""
+    full_norm = normalize_editor_df(full_df)
+    sub_norm = normalize_editor_df(edited_sub_df)
+    # Any newly added row with blank RowID inherits focus_row
+    sub_norm["RowID"] = sub_norm["RowID"].apply(lambda v: v if str(v).strip() else focus_row)
+
+    # Preserve physical RowID ordering while replacing focus_row rows in place
+    row_order = []
+    for rid in full_norm["RowID"]:
+        if rid and rid not in row_order:
+            row_order.append(rid)
+    if focus_row not in row_order:
+        row_order.append(focus_row)
+
+    chunks = []
+    for rid in row_order:
+        if rid == focus_row:
+            if not sub_norm.empty:
+                chunks.append(sub_norm)
+        else:
+            part = full_norm[full_norm["RowID"] == rid]
+            if not part.empty:
+                chunks.append(part)
+    # Append any rows whose RowID was changed to a brand-new ID inside sub_norm (already included above)
+    if not chunks:
+        return normalize_editor_df(pd.DataFrame(columns=TERMINAL_COLUMNS))
+    return normalize_editor_df(pd.concat(chunks, ignore_index=True))
+
+
+def _commit_active_edits_to_base(sheet_idx: int):
+    """Sync live edits for sheet_idx into base_sheets before changing row filter or sheet."""
+    if 0 <= sheet_idx < len(st.session_state["sheets"]):
+        m_cur, df_cur = st.session_state["sheets"][sheet_idx]
+        st.session_state["base_sheets"][sheet_idx] = (dict(m_cur), normalize_editor_df(df_cur))
+
+
+def _compute_sheet_telemetry(df: pd.DataFrame) -> Tuple[int, int, int, Dict[str, Tuple[int, int, int]]]:
+    """Return (row_count, circuit_count, active_pin_count, per_row_summary)."""
+    clean = sanitize_for_render(df)
+    if clean.empty:
+        return 0, 0, 0, {}
+    per_row: Dict[str, Tuple[int, int, int]] = {}
+    total_pins = 0
+    for rid, grp in clean.groupby("RowID", sort=False):
+        pins = set()
+        for _, r in grp.iterrows():
+            s, e = int(r["Start"]), int(r["End"])
+            if s > 0 and e >= s:
+                pins.update(range(s, e + 1))
+        total_pins += len(pins)
+        min_p = min(pins) if pins else 0
+        max_p = max(pins) if pins else 0
+        per_row[str(rid)] = (min_p, max_p, len(grp))
+    return len(per_row), len(clean), total_pins, per_row
+
+
+# ---------------------------------------------------------------------------
+# Streamlit UI (Corporate / Academic Research Workbench Architecture)
 # ---------------------------------------------------------------------------
 def main():
     _init_session_state()
+    if "active_row_id" not in st.session_state:
+        st.session_state["active_row_id"] = "ALL"
+    if "prev_row_filter" not in st.session_state:
+        st.session_state["prev_row_filter"] = "ALL"
+    if "workspace_view" not in st.session_state:
+        st.session_state["workspace_view"] = "01 · Schematic Workbench"
+    if "dock_layout" not in st.session_state:
+        st.session_state["dock_layout"] = "Canvas Left / Inspector Right"
+    if "canvas_zoom_lbl" not in st.session_state:
+        st.session_state["canvas_zoom_lbl"] = "100%"
+    if "show_left_panel" not in st.session_state:
+        st.session_state["show_left_panel"] = True
+    if "show_editor_panel" not in st.session_state:
+        st.session_state["show_editor_panel"] = True
+    if "side_split_ratio" not in st.session_state:
+        st.session_state["side_split_ratio"] = "65 / 35"
+    if "stacked_editor_height" not in st.session_state:
+        st.session_state["stacked_editor_height"] = 280
 
-    # Compact top spacing so more of the A3 drawing fits on screen
+    # Swiss Academic / Corporate Engineering Design System
     st.markdown(
         """
         <style>
-        .block-container { padding-top: 1.1rem; padding-bottom: 1.2rem; }
-        section[data-testid="stSidebar"] .block-container { padding-top: 1rem; }
+        @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600;700&family=Source+Serif+4:wght@600;700&display=swap');
+
+        html, body, [class*="css"] {
+            font-family: 'IBM Plex Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+            color: #111827;
+        }
+        .stApp {
+            background-color: #F4F5F7;
+        }
+        .block-container {
+            padding-top: 0.45rem !important;
+            padding-bottom: 1.0rem !important;
+            padding-left: 1.1rem !important;
+            padding-right: 1.1rem !important;
+            max-width: 100% !important;
+        }
+        header[data-testid="stHeader"] {
+            height: 2.0rem;
+            background: transparent;
+        }
+
+        /* Architectural White Top Ribbon with 3px Oxford-Teal accent rule */
+        .exec-ribbon {
+            background: #FFFFFF;
+            border: 1px solid #DDE2E8;
+            border-top: 3px solid #0F3D4C;
+            border-radius: 6px;
+            padding: 10px 16px;
+            margin-bottom: 10px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            box-shadow: 0 1px 3px rgba(15, 23, 42, 0.04);
+        }
+        .exec-brand-wrap {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+        .exec-monogram {
+            width: 34px;
+            height: 34px;
+            background: #0F3D4C;
+            color: #FFFFFF;
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 0.78rem;
+            font-weight: 600;
+            letter-spacing: 0.06em;
+            border-radius: 4px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .exec-title {
+            font-family: 'Source Serif 4', Georgia, serif;
+            font-size: 1.12rem;
+            font-weight: 700;
+            color: #111827;
+            line-height: 1.15;
+            margin: 0;
+        }
+        .exec-sub {
+            font-size: 0.73rem;
+            color: #52606D;
+            letter-spacing: 0.01em;
+            margin: 1px 0 0 0;
+        }
+        .exec-breadcrumb {
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 0.72rem;
+            color: #334E68;
+            background: #F0F4F7;
+            border: 1px solid #D9E2EC;
+            padding: 4px 10px;
+            border-radius: 4px;
+        }
+
+        /* Disciplined Monochrome / Oxford-Teal Buttons */
+        .stButton > button, .stDownloadButton > button {
+            border-radius: 5px !important;
+            font-family: 'IBM Plex Sans', sans-serif !important;
+            font-weight: 500 !important;
+            font-size: 0.78rem !important;
+            padding: 0.30rem 0.65rem !important;
+            border: 1px solid #CBD2D9 !important;
+            background-color: #FFFFFF !important;
+            color: #1F2933 !important;
+            transition: all 0.12s ease !important;
+        }
+        .stButton > button:hover, .stDownloadButton > button:hover {
+            border-color: #0F3D4C !important;
+            background-color: #F0F5F7 !important;
+            color: #0F3D4C !important;
+        }
+        .stButton > button[kind="primary"], .stDownloadButton > button[kind="primary"] {
+            background-color: #0F3D4C !important;
+            border-color: #0F3D4C !important;
+            color: #FFFFFF !important;
+        }
+        .stButton > button[kind="primary"]:hover, .stDownloadButton > button[kind="primary"]:hover {
+            background-color: #165366 !important;
+            border-color: #165366 !important;
+            color: #FFFFFF !important;
+        }
+
+        /* Section Eyebrow Labels */
+        .nav-eyebrow {
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 0.67rem;
+            font-weight: 600;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            color: #616E7C;
+            margin-bottom: 6px;
+            border-bottom: 1px solid #E4E7EB;
+            padding-bottom: 4px;
+        }
+
+        /* Telemetry Metric Grid inside Left Rail */
+        .telemetry-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 6px;
+            margin-top: 4px;
+        }
+        .tele-card {
+            background: #F8FAFC;
+            border: 1px solid #E2E8F0;
+            border-radius: 4px;
+            padding: 6px 8px;
+        }
+        .tele-k {
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 0.62rem;
+            color: #64748B;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+        }
+        .tele-v {
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 0.92rem;
+            font-weight: 600;
+            color: #0F3D4C;
+            margin-top: 1px;
+        }
+        .tele-ok { color: #047857 !important; }
+        .tele-warn { color: #B45309 !important; }
+
+        /* Drafting Board Dot-Grid & A3 Sheet Shadow */
+        .drafting-bar {
+            font-family: 'IBM Plex Mono', monospace;
+            font-size: 0.72rem;
+            color: #475569;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 4px 2px 0 2px;
+        }
+        div[data-testid="stImage"] img {
+            border: 1px solid #CBD5E1;
+            box-shadow: 0 4px 16px rgba(15, 23, 42, 0.09);
+            border-radius: 2px;
+            background: #FFFFFF;
+        }
         </style>
         """,
         unsafe_allow_html=True,
@@ -1956,469 +2706,782 @@ def main():
     all_symbols = get_combined_symbols()
     all_symbol_keys = sorted(set(all_symbols.keys()) | set(load_permanent_dxf_symbols().keys()))
 
-    # =======================================================================
-    # LEFT SIDEBAR: File Input, Sheet Selector, Layout & Preview Settings
-    # =======================================================================
-    with st.sidebar:
-        st.title("📐 CTR Generator Pro")
-        st.caption("A3 PDF & CAD (.DXF / .DWG) Drawing Studio")
-
-        # --- 1. Input Source ---
-        st.markdown("#### 1. Input Workbook")
-        uploaded_files = st.file_uploader(
-            "Upload `.xlsx`, `.txt`, or `.zip`",
-            type=["xlsx", "txt", "zip"],
-            accept_multiple_files=True,
-            help="Each worksheet tab becomes an A3 CTR sheet. Edits made in the Editor are preserved automatically.",
-        )
-
-        # Fingerprint-guarded upload: ONLY parses when the uploaded file actually changes!
-        if uploaded_files:
-            sig = compute_upload_signature(uploaded_files)
-            if sig != st.session_state["last_upload_sig"]:
-                parsed_sheets, parsed_alts = parse_uploaded_batch(uploaded_files)
-                if parsed_sheets:
-                    _load_sheets_into_state(parsed_sheets, parsed_alts)
-                    st.session_state["last_upload_sig"] = sig
-                    st.toast(f"Loaded {len(parsed_sheets)} sheet(s) from upload.", icon="✅")
-        else:
-            st.session_state["last_upload_sig"] = None
-
-        bcol1, bcol2 = st.columns(2)
-        with bcol1:
-            if st.button("📋 Sample", use_container_width=True, help="Load built-in MRDL CTR-3 sample (Pins 1–30)"):
-                meta_s, df_s, alts_s = get_sample_mrdl_data()
-                _load_sheets_into_state([(meta_s, df_s)], alts_s)
-                st.toast("Loaded MRDL CTR-3 sample.", icon="📐")
-                st.rerun()
-        with bcol2:
-            st.download_button(
-                label="⬇️ Template",
-                data=create_excel_template(),
-                file_name="CTR3_MRDL_Template.xlsx",
-                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                use_container_width=True,
-                help="Download pre-filled Excel template",
-            )
-
-        if uploaded_files:
-            if st.button("🔄 Reload Original Upload (Discard Edits)", use_container_width=True):
-                st.session_state["last_upload_sig"] = None
-                st.rerun()
-
-        st.divider()
-
-        # --- 2. Active Sheet Selector ---
-        if st.session_state["sheets"]:
-            st.markdown("#### 2. Active Sheet")
-            sheet_labels = [
-                f"{i + 1}. {m.get('FILENAME', 'Sheet')} (SH {m.get('SHEET', '')})"
-                for i, (m, _) in enumerate(st.session_state["sheets"])
-            ]
-            max_idx = len(sheet_labels) - 1
-            cur_idx = min(st.session_state["selected_sheet_idx"], max_idx)
-            selected_idx = st.selectbox(
-                "Choose sheet to edit & preview",
-                options=list(range(len(sheet_labels))),
-                index=cur_idx,
-                format_func=lambda i: sheet_labels[i],
-                label_visibility="collapsed",
-            )
-            _commit_sheet_edits_on_switch(selected_idx)
-            st.session_state["selected_sheet_idx"] = selected_idx
-        else:
-            selected_idx = 0
-            st.caption("No sheets loaded yet. Upload an `.xlsx` file or click **Sample** above.")
-
-        # --- 3. View & Display Options (Collapsible) ---
-        with st.expander("⚙️ Workspace & Preview Options", expanded=True):
-            st.session_state["show_preview"] = st.toggle(
-                "Live A3 Preview",
-                value=st.session_state["show_preview"],
-                help="Updates instantly on every table, title block, or alteration edit.",
-            )
-            st.session_state["layout_mode"] = st.radio(
-                "Editor / Preview Layout",
-                options=["Side-by-Side (Editor | Preview)", "Stacked (Full-Width Preview)"],
-                index=0 if st.session_state["layout_mode"].startswith("Side-by-Side") else 1,
-            )
-            st.session_state["preview_quality"] = st.selectbox(
-                "Preview Resolution",
-                options=["Standard (Fast)", "High Detail (Crisp)"],
-                index=0 if st.session_state["preview_quality"].startswith("Standard") else 1,
-            )
-            place_options = ["In place of ARA terminal pins", "Above terminal bracket"]
-            chosen_place = st.selectbox(
-                "Special Symbol Placement",
-                options=place_options,
-                index=0 if st.session_state["symbol_placement"] == "replace" else 1,
-            )
-            st.session_state["symbol_placement"] = (
-                "replace" if chosen_place.startswith("In place") else "above"
-            )
-
-        # --- 4. Status Summary ---
-        with st.expander("ℹ️ Library & CAD Status", expanded=False):
-            st.write(f"**Permanent symbols (`symbols/`):** {len(permanent_symbols)}")
-            st.write(f"**Session symbols:** {len(st.session_state['symbols'])}")
-            st.write(f"**Live PDF Preview (`pypdfium2`):** {'Ready' if HAS_PYPDFIUM2 else 'Missing'}")
-            st.write(f"**CAD Export (`ezdxf`):** {'Ready' if HAS_EZDXF else 'Missing'}")
-            backend_name, _ = detect_dwg_backend(st.session_state["odafc_path"])
-            st.write(f"**Direct `.DWG` Converter:** {backend_name or 'Use .DXF / Local ODA'}")
-
-    # =======================================================================
-    # MAIN WORKSPACE: 3 Clean Tabs (Editor & Preview | Symbols | Export)
-    # =======================================================================
-    tab_editor, tab_symbols, tab_export = st.tabs(
-        ["✏️ CTR Editor & Live Preview", "🧩 Symbol Library", "📤 Export Booklet (PDF / DXF / DWG / Excel)"]
-    )
+    # Load MRDL CTR-3 dataset automatically on first launch
+    if not st.session_state["sheets"] and st.session_state["data_version"] == 0:
+        meta_s, df_s, alts_s = get_sample_mrdl_data()
+        _load_sheets_into_state([(meta_s, df_s)], alts_s)
 
     ver = st.session_state["data_version"]
+    has_sheets = bool(st.session_state["sheets"])
+    if has_sheets:
+        selected_idx = min(st.session_state["selected_sheet_idx"], len(st.session_state["sheets"]) - 1)
+        st.session_state["selected_sheet_idx"] = selected_idx
+    else:
+        selected_idx = 0
 
-    # --- TAB 1: CTR EDITOR & LIVE PREVIEW ---
-    with tab_editor:
-        if not st.session_state["sheets"]:
-            st.info(
-                "Upload an `.xlsx` / `.txt` file in the **left sidebar**, or click below to test with the built-in MRDL CTR-3 sample."
+    alt_records = extract_clean_alterations(st.session_state["alterations"])
+    placement_mode = st.session_state["symbol_placement"]
+    group_style = st.session_state["group_style"]
+
+    active_meta = dict(st.session_state["sheets"][selected_idx][0]) if has_sheets else dict(DEFAULT_META)
+
+    # =======================================================================
+    # 1. TOP HORIZONTAL ARCHITECTURAL RIBBON (Identity + Views + Export Group)
+    # =======================================================================
+    rly = active_meta.get("RAILWAY", "E.Co.R.")
+    div = active_meta.get("DIVISION", "DIV-KUR")
+    stn = active_meta.get("STATION", "STATION")
+    sh = active_meta.get("SHEET", "001")
+    drg = active_meta.get("DRG_NO", "")
+
+    st.markdown(
+        f"""
+        <div class="exec-ribbon">
+            <div class="exec-brand-wrap">
+                <div class="exec-monogram">CTR</div>
+                <div>
+                    <div class="exec-title">CTR Studio</div>
+                    <div class="exec-sub">Signaling Termination &amp; Rack Documentation Workbench</div>
+                </div>
+            </div>
+            <div class="exec-breadcrumb">
+                {rly} / {div} / {stn} &nbsp;›&nbsp; {drg} &nbsp;·&nbsp; SH-{sh} &nbsp;·&nbsp; ISO A3 (420×297 mm)
+            </div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+    # Horizontal Command Strip directly beneath header (Panel Toggle + View Nav | Quiet Export Controls)
+    cmd_box = st.container(border=True)
+    with cmd_box:
+        tog_col, nav_col, exp_col = st.columns([0.85, 2.35, 3.3], vertical_alignment="center")
+        with tog_col:
+            panel_btn_lbl = "◀ Hide Panel" if st.session_state["show_left_panel"] else "▶ Options"
+            if st.button(
+                panel_btn_lbl,
+                width="stretch",
+                help="Collapse or expand the left options panel to give more space to the drawing preview and editor",
+                key="btn_toggle_left_panel",
+            ):
+                _commit_active_edits_to_base(selected_idx)
+                st.session_state["show_left_panel"] = not st.session_state["show_left_panel"]
+                st.rerun()
+        with nav_col:
+            view_choice = st.radio(
+                "Workspace View",
+                options=[
+                    "01 · Schematic Workbench",
+                    "02 · Title Block & Revisions",
+                    "03 · Symbol Repository",
+                ],
+                index=[
+                    "01 · Schematic Workbench",
+                    "02 · Title Block & Revisions",
+                    "03 · Symbol Repository",
+                ].index(st.session_state["workspace_view"]),
+                horizontal=True,
+                label_visibility="collapsed",
+                key="top_view_radio",
             )
-            c_onb1, c_onb2 = st.columns(2)
-            with c_onb1:
-                if st.button("📋 Load Sample MRDL CTR-3 Sheet (Pins 1–30)", type="primary", use_container_width=True):
-                    meta_s, df_s, alts_s = get_sample_mrdl_data()
-                    _load_sheets_into_state([(meta_s, df_s)], alts_s)
-                    st.rerun()
-            with c_onb2:
+            st.session_state["workspace_view"] = view_choice
+
+        with exp_col:
+            e1, e2, e3, e4, e5, e6 = st.columns([1.0, 1.0, 0.85, 0.9, 0.9, 1.25], vertical_alignment="center")
+            with e1:
                 st.download_button(
-                    label="⬇️ Download MRDL Excel Template (.xlsx)",
+                    "Template",
                     data=create_excel_template(),
                     file_name="CTR3_MRDL_Template.xlsx",
                     mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                    use_container_width=True,
+                    width="stretch",
+                    help="Download pre-filled Excel input template",
                 )
-        else:
-            # Retrieve base DataFrame (stable input for data_editor) & mutable metadata
-            meta_base, base_df = st.session_state["base_sheets"][selected_idx]
-            meta = dict(st.session_state["sheets"][selected_idx][0])
+            with e2:
+                if has_sheets:
+                    edited_xlsx = build_excel_workbook_bytes(st.session_state["sheets"], alterations=alt_records)
+                    st.download_button(
+                        "Save .xlsx",
+                        data=edited_xlsx,
+                        file_name="CTR_Edited_Workbook.xlsx",
+                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        width="stretch",
+                        help="Export edited workbook back to Excel",
+                    )
+            with e3:
+                if st.button("Reset", width="stretch", help="Reset to sample MRDL CTR-3 sheet"):
+                    meta_s, df_s, alts_s = get_sample_mrdl_data()
+                    _load_sheets_into_state([(meta_s, df_s)], alts_s)
+                    st.session_state["last_upload_sig"] = None
+                    st.session_state["active_row_id"] = "ALL"
+                    st.rerun()
+            with e4:
+                if has_sheets and HAS_EZDXF:
+                    dxf_all = generate_ctr_dxf_bytes(
+                        st.session_state["sheets"],
+                        all_symbol_keys,
+                        alterations=alt_records,
+                        symbol_placement=placement_mode,
+                        group_style=group_style,
+                    )
+                    st.download_button(
+                        "DXF",
+                        data=dxf_all,
+                        file_name="CTR_Drawings_A3.dxf",
+                        mime="application/dxf",
+                        width="stretch",
+                        help="Export 1:1 mm AutoCAD / LibreCAD DXF",
+                    )
+                else:
+                    st.button("DXF", disabled=True, width="stretch")
+            with e5:
+                backend_dwg, dwg_info = detect_dwg_backend(st.session_state["odafc_path"])
+                if has_sheets and backend_dwg is not None:
+                    dwg_bytes, dwg_msg = generate_ctr_dwg_bytes(
+                        st.session_state["sheets"],
+                        all_symbol_keys,
+                        alterations=alt_records,
+                        symbol_placement=placement_mode,
+                        dwg_version=st.session_state["dwg_version"],
+                        custom_odafc_path=st.session_state["odafc_path"],
+                        group_style=group_style,
+                    )
+                    if dwg_bytes:
+                        st.download_button(
+                            "DWG",
+                            data=dwg_bytes,
+                            file_name="CTR_Drawings_A3.dwg",
+                            mime="application/acad",
+                            width="stretch",
+                            help=dwg_msg,
+                        )
+                    else:
+                        st.button("DWG", disabled=True, width="stretch", help=dwg_msg)
+                else:
+                    st.button(
+                        "DWG",
+                        disabled=True,
+                        width="stretch",
+                        help="Add `ezdwg` to requirements.txt and redeploy to enable native binary .DWG export.",
+                    )
+            with e6:
+                if has_sheets:
+                    pdf_all = generate_ctr_pdf(
+                        st.session_state["sheets"],
+                        all_symbols,
+                        alterations=alt_records,
+                        symbol_placement=placement_mode,
+                        group_style=group_style,
+                    )
+                    st.download_button(
+                        "Export A3 PDF",
+                        data=pdf_all,
+                        file_name="CTR_Drawings_A3.pdf",
+                        mime="application/pdf",
+                        type="primary",
+                        width="stretch",
+                        help="Download print-ready multi-sheet A3 Landscape PDF",
+                    )
 
-            # --- Collapsible Top Bar: Title Block Metadata & Alterations ---
-            m_exp1, m_exp2 = st.columns([1.3, 1.0])
+    if not has_sheets:
+        st.info("Click **Reset** above to load the sample CTR-3 sheet or import an Excel file.")
+        return
 
-            with m_exp1:
-                with st.expander("🗂️ Title Block, Station & Signature Details", expanded=False):
-                    c1, c2, c3 = st.columns(3)
-                    meta["HEADING"] = c1.text_input("Top Heading", meta.get("HEADING", ""), key=f"h_{ver}_{selected_idx}")
-                    meta["STATION"] = c2.text_input("Station", meta.get("STATION", ""), key=f"st_{ver}_{selected_idx}")
-                    meta["LOCATION"] = c3.text_input("Location", meta.get("LOCATION", ""), key=f"loc_{ver}_{selected_idx}")
+    _, base_df = st.session_state["base_sheets"][selected_idx]
+    meta = dict(st.session_state["sheets"][selected_idx][0])
+    current_live_df = st.session_state["sheets"][selected_idx][1]
 
-                    meta["RAILWAY"] = c1.text_input("Railway", meta.get("RAILWAY", "E.Co.R."), key=f"rly_{ver}_{selected_idx}")
-                    meta["DIVISION"] = c2.text_input("Division", meta.get("DIVISION", "DIV-KUR"), key=f"div_{ver}_{selected_idx}")
-                    meta["TITLE"] = c3.text_input("Drawing Title", meta.get("TITLE", ""), key=f"ttl_{ver}_{selected_idx}")
+    # Compute telemetry and validation once for both Left Navigator and Main Stage
+    row_count, circuit_count, active_pin_count, per_row_info = _compute_sheet_telemetry(current_live_df)
+    row_ids_present = list(per_row_info.keys())
+    pins_n = int(meta.get("PINS_PER_ROW", 36) or 36)
+    warnings = validate_sequence(current_live_df, pins_per_row=pins_n, symbol_library=all_symbols)
 
-                    meta["DRG_NO"] = c1.text_input("Drawing No.", meta.get("DRG_NO", ""), key=f"drg_{ver}_{selected_idx}")
-                    meta["DRG_SUB"] = c2.text_input("Drg Sub-Code", meta.get("DRG_SUB", "OD"), key=f"sub_{ver}_{selected_idx}")
-                    meta["SHEET"] = c3.text_input("Sheet No.", meta.get("SHEET", ""), key=f"sh_{ver}_{selected_idx}")
+    # =======================================================================
+    # 2. COLLAPSIBLE 2-REGION BODY: Optional Left Navigator | Full-Width Stage
+    # =======================================================================
+    def _fmt_row(rid: str) -> str:
+        if rid == "ALL":
+            return f"All Rows ({len(row_ids_present)})"
+        lo, hi, _ = per_row_info.get(rid, (0, 0, 0))
+        return f"Row {rid}  [{lo:02d}–{hi:02d}]"
 
-                    meta["PREPARED_BY"] = c1.text_input("Prepared By", meta.get("PREPARED_BY", ""), key=f"prep_{ver}_{selected_idx}")
-                    meta["DRAWN_BY"] = c2.text_input("Drawn By", meta.get("DRAWN_BY", ""), key=f"drwn_{ver}_{selected_idx}")
+    row_options = ["ALL"] + row_ids_present
+    if st.session_state["active_row_id"] not in row_options:
+        st.session_state["active_row_id"] = "ALL"
+
+    if st.session_state["show_left_panel"]:
+        rail_col, stage_col = st.columns([0.70, 3.30], gap="medium")
+    else:
+        rail_col = None
+        stage_col = st.container()
+
+    # -----------------------------------------------------------------------
+    # COLLAPSIBLE FAR-LEFT VERTICAL NAVIGATOR RAIL
+    # -----------------------------------------------------------------------
+    if rail_col is not None:
+        with rail_col:
+            with st.container(border=True):
+                # --- I. Workbook Input ---
+                st.markdown('<div class="nav-eyebrow">I. Workbook Source</div>', unsafe_allow_html=True)
+                uploaded_files = st.file_uploader(
+                    "Import .xlsx / .txt / .zip",
+                    type=["xlsx", "txt", "zip"],
+                    accept_multiple_files=True,
+                    label_visibility="collapsed",
+                    help="Upload an Excel workbook (.xlsx), plain-text (.txt), or batch .zip.",
+                )
+                if uploaded_files:
+                    sig = compute_upload_signature(uploaded_files)
+                    if sig != st.session_state["last_upload_sig"]:
+                        parsed_sheets, parsed_alts = parse_uploaded_batch(uploaded_files)
+                        if parsed_sheets:
+                            _load_sheets_into_state(parsed_sheets, parsed_alts)
+                            st.session_state["last_upload_sig"] = sig
+                            st.session_state["active_row_id"] = "ALL"
+                            st.toast(f"Imported {len(parsed_sheets)} sheet(s).", icon="✅")
+                            st.rerun()
+                    if st.button("Reload Original File", width="stretch"):
+                        st.session_state["last_upload_sig"] = None
+                        st.rerun()
+                else:
+                    st.session_state["last_upload_sig"] = None
+
+                st.markdown('<div class="nav-eyebrow" style="margin-top:12px;">II. Booklet Sheets</div>', unsafe_allow_html=True)
+                sheet_labels = [
+                    f"SH-{m.get('SHEET', f'{i+1:03d}')} · {m.get('STATION', '')[:12]}"
+                    for i, (m, _) in enumerate(st.session_state["sheets"])
+                ]
+                new_sel = st.radio(
+                    "Sheets",
+                    options=list(range(len(sheet_labels))),
+                    index=selected_idx,
+                    format_func=lambda i: sheet_labels[i],
+                    label_visibility="collapsed",
+                    key="rail_sheet_radio",
+                )
+                if new_sel != selected_idx:
+                    _commit_sheet_edits_on_switch(new_sel)
+                    st.session_state["selected_sheet_idx"] = new_sel
+                    st.session_state["active_row_id"] = "ALL"
+                    st.rerun()
+
+                sc1, sc2 = st.columns(2)
+                with sc1:
+                    if st.button("+ Sheet", width="stretch"):
+                        _add_new_sheet()
+                        st.rerun()
+                with sc2:
+                    if st.button("Clone", width="stretch"):
+                        _duplicate_current_sheet(selected_idx)
+                        st.rerun()
+
+                # --- III. Rack Row Index ---
+                st.markdown('<div class="nav-eyebrow" style="margin-top:12px;">III. Rack Row Index</div>', unsafe_allow_html=True)
+                picked_row = st.selectbox(
+                    "Focus Row",
+                    options=row_options,
+                    index=row_options.index(st.session_state["active_row_id"]),
+                    format_func=_fmt_row,
+                    label_visibility="collapsed",
+                    key=f"rail_row_sel_{ver}_{selected_idx}",
+                )
+                if picked_row != st.session_state["prev_row_filter"]:
+                    _commit_active_edits_to_base(selected_idx)
+                    st.session_state["prev_row_filter"] = picked_row
+                st.session_state["active_row_id"] = picked_row
+
+                rr1, rr2, rr3, rr4 = st.columns(4)
+                is_specific_row = picked_row != "ALL" and picked_row in row_ids_present
+                with rr1:
+                    if st.button("+Row", width="stretch", help="Append a new physical rack row"):
+                        new_rid = _next_row_label(row_ids_present)
+                        seed = pd.DataFrame([{
+                            "RowID": new_rid, "Start": 1, "End": 2, "Function": "SP",
+                            "GroupHeader": "", "Looped": False, "CableDetail": "", "Symbol": ""
+                        }])
+                        updated = pd.concat([current_live_df, seed], ignore_index=True)
+                        _commit_df_mutation(selected_idx, meta, updated)
+                        st.session_state["active_row_id"] = new_rid
+                        st.rerun()
+                with rr2:
+                    if st.button("↑", width="stretch", disabled=not is_specific_row, help="Move selected row up"):
+                        reordered = _reorder_row_id(current_live_df, picked_row, -1)
+                        _commit_df_mutation(selected_idx, meta, reordered)
+                        st.rerun()
+                with rr3:
+                    if st.button("↓", width="stretch", disabled=not is_specific_row, help="Move selected row down"):
+                        reordered = _reorder_row_id(current_live_df, picked_row, +1)
+                        _commit_df_mutation(selected_idx, meta, reordered)
+                        st.rerun()
+                with rr4:
+                    if st.button("×", width="stretch", disabled=not is_specific_row, help="Delete selected row"):
+                        kept = normalize_editor_df(current_live_df)
+                        kept = kept[kept["RowID"] != picked_row].reset_index(drop=True)
+                        _commit_df_mutation(selected_idx, meta, kept)
+                        st.session_state["active_row_id"] = "ALL"
+                        st.rerun()
+
+                # --- IV. Verification Telemetry ---
+                st.markdown('<div class="nav-eyebrow" style="margin-top:12px;">IV. Diagnostics</div>', unsafe_allow_html=True)
+                warn_cls = "tele-ok" if not warnings else "tele-warn"
+                warn_txt = "0 OK" if not warnings else f"{len(warnings)} WARN"
+                st.markdown(
+                    f"""
+                    <div class="telemetry-grid">
+                        <div class="tele-card"><div class="tele-k">Rows</div><div class="tele-v">{row_count}</div></div>
+                        <div class="tele-card"><div class="tele-k">Active Pins</div><div class="tele-v">{active_pin_count}</div></div>
+                        <div class="tele-card"><div class="tele-k">Circuits</div><div class="tele-v">{circuit_count}</div></div>
+                        <div class="tele-card"><div class="tele-k">Integrity</div><div class="tele-v {warn_cls}">{warn_txt}</div></div>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+
+                # --- V. Drafting Preferences (Collapsible) ---
+                with st.expander("Drafting & Viewport", expanded=False):
+                    st.session_state["preview_quality"] = st.selectbox(
+                        "Render Density",
+                        options=["Standard (Fast)", "High Detail (Crisp)"],
+                        index=0 if st.session_state["preview_quality"].startswith("Standard") else 1,
+                        key="rail_quality_sel",
+                    )
+                    place_opts = ["Replace ARA Pins", "Above Terminal Bracket"]
+                    chosen_p = st.selectbox(
+                        "Special Symbol Mode",
+                        options=place_opts,
+                        index=0 if st.session_state["symbol_placement"] == "replace" else 1,
+                        key="rail_sym_place_sel",
+                    )
+                    st.session_state["symbol_placement"] = "replace" if chosen_p.startswith("Replace") else "above"
+                    grp_opts = ["Detached Bracket (Air Gap)", "Horizontal Bar Only"]
+                    chosen_g = st.selectbox(
+                        "Grouping Indicator Style",
+                        options=grp_opts,
+                        index=0 if st.session_state["group_style"] == "detached_bracket" else 1,
+                        help="Keeps function & cable grouping bars separated from terminal studs so they never look electrically interconnected.",
+                        key="rail_group_style_sel",
+                    )
+                    st.session_state["group_style"] = (
+                        "detached_bracket" if chosen_g.startswith("Detached") else "horizontal_bar"
+                    )
+
+    # -----------------------------------------------------------------------
+    # MAIN WORKSPACE STAGE (Expands to 100% width when Left Panel is collapsed)
+    # -----------------------------------------------------------------------
+    with stage_col:
+        active_view = st.session_state["workspace_view"]
+
+        # ===================================================================
+        # VIEW 01: SCHEMATIC WORKBENCH (Adaptive Split & Collapsible Editor)
+        # ===================================================================
+        if active_view == "01 · Schematic Workbench":
+            # Compact single-row Space & Layout Strip (always lets user balance Preview vs Editor)
+            with st.container(border=True):
+                if not st.session_state["show_left_panel"]:
+                    # Include compact Sheet + Row quick-selectors when left rail is collapsed
+                    w_sh, w_rw, w_lay, w_adj, w_ed, w_pr = st.columns(
+                        [1.15, 1.15, 1.45, 1.15, 0.85, 0.85], vertical_alignment="center"
+                    )
+                    with w_sh:
+                        sh_opts = [
+                            f"SH-{m.get('SHEET', f'{i+1:03d}')} · {m.get('STATION', '')[:9]}"
+                            for i, (m, _) in enumerate(st.session_state["sheets"])
+                        ]
+                        c_sh = st.selectbox(
+                            "Sheet",
+                            options=list(range(len(sh_opts))),
+                            index=selected_idx,
+                            format_func=lambda i: sh_opts[i],
+                            label_visibility="collapsed",
+                            key="mini_sheet_sel",
+                        )
+                        if c_sh != selected_idx:
+                            _commit_sheet_edits_on_switch(c_sh)
+                            st.session_state["selected_sheet_idx"] = c_sh
+                            st.session_state["active_row_id"] = "ALL"
+                            st.rerun()
+                    with w_rw:
+                        c_rw = st.selectbox(
+                            "Row",
+                            options=row_options,
+                            index=row_options.index(st.session_state["active_row_id"]),
+                            format_func=_fmt_row,
+                            label_visibility="collapsed",
+                            key=f"mini_row_sel_{ver}_{selected_idx}",
+                        )
+                        if c_rw != st.session_state["prev_row_filter"]:
+                            _commit_active_edits_to_base(selected_idx)
+                            st.session_state["prev_row_filter"] = c_rw
+                        st.session_state["active_row_id"] = c_rw
+                else:
+                    w_lay, w_adj, w_ed, w_pr = st.columns(
+                        [1.8, 1.35, 0.95, 0.95], vertical_alignment="center"
+                    )
+
+                with w_lay:
+                    lay_choice = st.selectbox(
+                        "Layout",
+                        options=["Canvas Left / Inspector Right", "Canvas Top / Data Below"],
+                        index=0 if st.session_state["dock_layout"].startswith("Canvas Left") else 1,
+                        label_visibility="collapsed",
+                        key="stage_layout_sel",
+                    )
+                    st.session_state["dock_layout"] = lay_choice
+
+                with w_adj:
+                    if st.session_state["dock_layout"].startswith("Canvas Left"):
+                        split_opts = ["55 / 45", "65 / 35", "72 / 28", "50 / 50"]
+                        cur_sp = st.session_state["side_split_ratio"]
+                        st.session_state["side_split_ratio"] = st.selectbox(
+                            "Split Ratio",
+                            options=split_opts,
+                            index=split_opts.index(cur_sp) if cur_sp in split_opts else 1,
+                            format_func=lambda s: f"Split {s}",
+                            label_visibility="collapsed",
+                            key="stage_split_sel",
+                        )
+                    else:
+                        h_opts = [220, 280, 380, 500]
+                        cur_h = st.session_state["stacked_editor_height"]
+                        st.session_state["stacked_editor_height"] = st.selectbox(
+                            "Editor Height",
+                            options=h_opts,
+                            index=h_opts.index(cur_h) if cur_h in h_opts else 1,
+                            format_func=lambda h: f"Editor {h}px",
+                            label_visibility="collapsed",
+                            key="stage_height_sel",
+                        )
+
+                with w_ed:
+                    st.session_state["show_editor_panel"] = st.toggle(
+                        "Editor",
+                        value=st.session_state["show_editor_panel"],
+                        key="stage_editor_toggle",
+                        help="Hide the terminal table temporarily to inspect the A3 drawing at full width/height",
+                    )
+                with w_pr:
+                    st.session_state["show_preview"] = st.toggle(
+                        "Preview",
+                        value=st.session_state["show_preview"],
+                        key="stage_preview_toggle",
+                        help="Pause live A3 preview during rapid bulk table edits",
+                    )
+
+            is_right_inspector = (
+                st.session_state["dock_layout"].startswith("Canvas Left")
+                and st.session_state["show_preview"]
+                and st.session_state["show_editor_panel"]
+            )
+
+            if is_right_inspector:
+                left_w, right_w = [int(x.strip()) for x in st.session_state["side_split_ratio"].split("/")]
+                canvas_zone, data_zone = st.columns([left_w, right_w], gap="medium")
+            else:
+                canvas_zone = st.container() if st.session_state["show_preview"] else None
+                data_zone = st.container() if st.session_state["show_editor_panel"] else None
+
+            # --- A. Data & Circuit Editor Zone (runs first so live edits appear in preview on same rerun) ---
+            if data_zone is not None:
+                with data_zone:
+                    with st.container(border=True):
+                        hdr_l, hdr_r = st.columns([2.2, 1.3], vertical_alignment="center")
+                        with hdr_l:
+                            focus_tag = (
+                                f"Row {st.session_state['active_row_id']}"
+                                if st.session_state["active_row_id"] != "ALL"
+                                else "All Physical Rows"
+                            )
+                            st.markdown(f"**Terminal Schedule Matrix** &nbsp; `{focus_tag}`")
+                        with hdr_r:
+                            st.caption("Edit any cell — A3 updates live.")
+
+                        default_row_for_add = (
+                            st.session_state["active_row_id"]
+                            if st.session_state["active_row_id"] != "ALL"
+                            else (row_ids_present[0] if row_ids_present else "A")
+                        )
+                        with st.expander("Quick-Add Circuit / Special Symbol Entry", expanded=False):
+                            qa1, qa2, qa3, qa4, qa5 = st.columns([0.7, 0.75, 0.75, 1.5, 1.3])
+                            q_row = qa1.text_input("Row", value=default_row_for_add, key=f"qa_r_{ver}")
+                            q_s = qa2.number_input("Start", min_value=1, max_value=99, value=31, step=1, key=f"qa_s_{ver}")
+                            q_e = qa3.number_input("End", min_value=1, max_value=99, value=32, step=1, key=f"qa_e_{ver}")
+                            q_fn = qa4.text_input("Function (\\n for 2 lines)", placeholder="e.g., CHARGER 24V", key=f"qa_f_{ver}")
+                            q_gh = qa5.text_input("Group Header", placeholder="Optional super-heading", key=f"qa_g_{ver}")
+
+                            qb1, qb2, qb3, qb4 = st.columns([1.1, 0.7, 2.2, 1.0], vertical_alignment="bottom")
+                            q_sym = qb1.selectbox("Symbol", options=[""] + all_symbol_keys, key=f"qa_sym_{ver}")
+                            q_lp = qb2.checkbox("Looped", value=False, key=f"qa_lp_{ver}")
+                            q_cb = qb3.text_input("Bottom Cable Detail", placeholder='e.g., 1X30C TO TLBI CUP BOARD', key=f"qa_cb_{ver}")
+                            with qb4:
+                                if st.button("Insert Entry", type="primary", width="stretch"):
+                                    norm_cur = normalize_editor_df(current_live_df)
+                                    r_clean = q_row.strip() or "A"
+                                    mask_same = (
+                                        (norm_cur["RowID"] == r_clean)
+                                        & (norm_cur["Start"] == int(q_s))
+                                        & (norm_cur["End"] == int(q_e))
+                                    )
+                                    new_rec = pd.DataFrame([{
+                                        "RowID": r_clean,
+                                        "Start": int(q_s),
+                                        "End": int(q_e),
+                                        "Function": q_fn.strip().replace("\\n", "\n"),
+                                        "GroupHeader": q_gh.strip().replace("\\n", "\n"),
+                                        "Looped": bool(q_lp),
+                                        "CableDetail": q_cb.strip(),
+                                        "Symbol": q_sym.strip().upper(),
+                                    }])
+                                    updated = pd.concat([norm_cur[~mask_same], new_rec], ignore_index=True)
+                                    _commit_df_mutation(selected_idx, meta, updated)
+                                    st.rerun()
+
+                        sym_hint = ", ".join(all_symbol_keys[:8]) if all_symbol_keys else "CHARGER, CHOKE"
+                        editor_col_config = {
+                            "RowID": st.column_config.TextColumn("Row", width="small"),
+                            "Start": st.column_config.NumberColumn("Start", min_value=1, max_value=99, step=1, format="%d", width="small"),
+                            "End": st.column_config.NumberColumn("End", min_value=1, max_value=99, step=1, format="%d", width="small"),
+                            "Function": st.column_config.TextColumn("Function", width="medium"),
+                            "GroupHeader": st.column_config.TextColumn("Group Header", width="medium"),
+                            "Looped": st.column_config.CheckboxColumn("Loop", default=False, width="small"),
+                            "CableDetail": st.column_config.TextColumn("Cable Detail", width="large"),
+                            "Symbol": st.column_config.TextColumn("Symbol", help=f"Available: {sym_hint}", width="small"),
+                        }
+
+                        _, refreshed_base_df = st.session_state["base_sheets"][selected_idx]
+                        active_filter = st.session_state["active_row_id"]
+                        if active_filter != "ALL":
+                            editor_input_df = refreshed_base_df[
+                                refreshed_base_df["RowID"] == active_filter
+                            ].reset_index(drop=True)
+                        else:
+                            editor_input_df = refreshed_base_df
+
+                        ed_height = (
+                            560
+                            if is_right_inspector
+                            else (540 if not st.session_state["show_preview"] else int(st.session_state["stacked_editor_height"]))
+                        )
+                        edited_view_df = st.data_editor(
+                            editor_input_df,
+                            num_rows="dynamic",
+                            width="stretch",
+                            height=ed_height,
+                            column_config=editor_col_config,
+                            key=f"editor_{ver}_{selected_idx}_{active_filter}",
+                        )
+                        if active_filter != "ALL":
+                            edited_df = _merge_row_edits(refreshed_base_df, active_filter, edited_view_df)
+                        else:
+                            edited_df = normalize_editor_df(edited_view_df)
+                        st.session_state["sheets"][selected_idx] = (meta, edited_df)
+
+                        live_warnings = validate_sequence(edited_df, pins_per_row=pins_n, symbol_library=all_symbols)
+                        if live_warnings:
+                            with st.expander(f"Verification Warnings ({len(live_warnings)})", expanded=True):
+                                for w in live_warnings:
+                                    st.warning(w)
+
+            # --- B. Primary A3 Drafting Canvas Zone ---
+            if canvas_zone is not None:
+                with canvas_zone:
+                    with st.container(border=True):
+                        live_meta, live_df = st.session_state["sheets"][selected_idx]
+                        preview_pdf_bytes = generate_ctr_pdf(
+                            [(live_meta, live_df)],
+                            all_symbols,
+                            alterations=alt_records,
+                            symbol_placement=st.session_state["symbol_placement"],
+                            group_style=st.session_state["group_style"],
+                        )
+                        preview_scale = 1.4 if st.session_state["preview_quality"].startswith("Standard") else 2.1
+
+                        if HAS_PYPDFIUM2:
+                            try:
+                                preview_images = render_pdf_preview_images(preview_pdf_bytes, scale=preview_scale)
+                                if not preview_images:
+                                    st.info("No preview pages rendered for this sheet.")
+                                else:
+                                    page_to_show = 0
+                                    if len(preview_images) > 1:
+                                        page_to_show = st.radio(
+                                            "Sheet Page",
+                                            options=list(range(len(preview_images))),
+                                            format_func=lambda p: f"Page {p + 1} / {len(preview_images)}",
+                                            horizontal=True,
+                                            key=f"stage_page_sel_{ver}_{selected_idx}",
+                                        )
+
+                                    zoom_lbl = st.session_state["canvas_zoom_lbl"]
+                                    if zoom_lbl == "100%":
+                                        st.image(preview_images[page_to_show], width="stretch")
+                                    else:
+                                        pad = 0.14 if zoom_lbl == "75%" else 0.06
+                                        _, mid_c, _ = st.columns([pad, 1.0 - 2 * pad, pad])
+                                        with mid_c:
+                                            st.image(preview_images[page_to_show], width="stretch")
+                            except Exception as exc:
+                                st.error(f"Preview render error: {exc}")
+                        else:
+                            st.warning("Add `pypdfium2>=4.25.0` to `requirements.txt` for inline A3 preview.")
+
+                        st.markdown('<div style="border-top:1px solid #E2E8F0;margin:8px 0 6px 0;"></div>', unsafe_allow_html=True)
+                        b1, b2, b3 = st.columns([2.4, 1.2, 1.2], vertical_alignment="center")
+                        with b1:
+                            st.markdown(
+                                f'<div class="drafting-bar"><span>ISO A3 LANDSCAPE · 420×297 mm · SH {live_meta.get("SHEET", "")} · {live_meta.get("LOCATION", "")}</span></div>',
+                                unsafe_allow_html=True,
+                            )
+                        with b2:
+                            st.session_state["canvas_zoom_lbl"] = st.select_slider(
+                                "Viewport Zoom",
+                                options=["75%", "90%", "100%"],
+                                value=st.session_state["canvas_zoom_lbl"],
+                                label_visibility="collapsed",
+                                key="bottom_zoom_slider",
+                            )
+                        with b3:
+                            safe_sh = re.sub(r"[^A-Za-z0-9_-]+", "_", str(live_meta.get("SHEET", "001"))).strip("_") or "001"
+                            st.download_button(
+                                f"Sheet {live_meta.get('SHEET', '')} PDF",
+                                data=preview_pdf_bytes,
+                                file_name=f"CTR_Sheet_{safe_sh}_A3.pdf",
+                                mime="application/pdf",
+                                key=f"stage_dl_pdf_{ver}_{selected_idx}",
+                                width="stretch",
+                            )
+
+            if canvas_zone is None and data_zone is None:
+                st.info("Both **Editor** and **Preview** are toggled off. Enable either toggle in the bar above.")
+
+        # ===================================================================
+        # VIEW 02: TITLE BLOCK SPECIFICATION & REVISION LOG
+        # ===================================================================
+        elif active_view == "02 · Title Block & Revisions":
+            tcol1, tcol2 = st.columns([1.35, 1.0], gap="medium")
+
+            with tcol1:
+                with st.container(border=True):
+                    st.markdown('<div class="nav-eyebrow">Drawing Metadata &amp; Bottom Title Block</div>', unsafe_allow_html=True)
+                    f1, f2, f3 = st.columns(3)
+                    meta["HEADING"] = f1.text_input("Top Sheet Heading", meta.get("HEADING", ""), key=f"h_{ver}_{selected_idx}")
+                    meta["STATION"] = f2.text_input("Station Name", meta.get("STATION", ""), key=f"st_{ver}_{selected_idx}")
+                    meta["LOCATION"] = f3.text_input("Rack / Location ID", meta.get("LOCATION", ""), key=f"loc_{ver}_{selected_idx}")
+
+                    meta["RAILWAY"] = f1.text_input("Railway Zone", meta.get("RAILWAY", "E.Co.R."), key=f"rly_{ver}_{selected_idx}")
+                    meta["DIVISION"] = f2.text_input("Division", meta.get("DIVISION", "DIV-KUR"), key=f"div_{ver}_{selected_idx}")
+                    meta["TITLE"] = f3.text_input("Drawing Title", meta.get("TITLE", ""), key=f"ttl_{ver}_{selected_idx}")
+
+                    meta["DRG_NO"] = f1.text_input("Drawing Number", meta.get("DRG_NO", ""), key=f"drg_{ver}_{selected_idx}")
+                    meta["DRG_SUB"] = f2.text_input("Sub-Code", meta.get("DRG_SUB", "OD"), key=f"sub_{ver}_{selected_idx}")
+                    meta["SHEET"] = f3.text_input("Sheet Number", meta.get("SHEET", ""), key=f"sh_{ver}_{selected_idx}")
+
+                    meta["PREPARED_BY"] = f1.text_input("Prepared By", meta.get("PREPARED_BY", ""), key=f"prep_{ver}_{selected_idx}")
+                    meta["DRAWN_BY"] = f2.text_input("Drawn By", meta.get("DRAWN_BY", ""), key=f"drwn_{ver}_{selected_idx}")
                     meta["PINS_PER_ROW"] = str(
-                        c3.number_input(
-                            "Rack Width Scale (Pins)",
+                        f3.number_input(
+                            "Horizontal Pin Scale",
                             min_value=8,
                             max_value=72,
                             value=int(meta.get("PINS_PER_ROW", 36) or 36),
-                            help="Sets horizontal spacing scale. Unlisted terminals will NOT appear.",
                             key=f"pins_{ver}_{selected_idx}",
                         )
                     )
 
-                    meta["CHECKED_1"] = c1.text_input("Checked (Left)", meta.get("CHECKED_1", ""), key=f"chk1_{ver}_{selected_idx}")
-                    meta["CHECKED_2"] = c2.text_input("Checked (Right)", meta.get("CHECKED_2", ""), key=f"chk2_{ver}_{selected_idx}")
-                    meta["APPROVED_BY"] = c3.text_input("Approved By", meta.get("APPROVED_BY", ""), key=f"app_{ver}_{selected_idx}")
+                    meta["CHECKED_1"] = f1.text_input("Checked By (Left)", meta.get("CHECKED_1", ""), key=f"chk1_{ver}_{selected_idx}")
+                    meta["CHECKED_2"] = f2.text_input("Checked By (Right)", meta.get("CHECKED_2", ""), key=f"chk2_{ver}_{selected_idx}")
+                    meta["APPROVED_BY"] = f3.text_input("Approved By", meta.get("APPROVED_BY", ""), key=f"app_{ver}_{selected_idx}")
 
                     meta["SIP_REF"] = st.text_input("SIP & PCSTE Reference Line", meta.get("SIP_REF", ""), key=f"sip_{ver}_{selected_idx}")
 
-            with m_exp2:
-                with st.expander("📝 Left-Most ALTERATION Column Entries", expanded=False):
+                    st.session_state["sheets"][selected_idx] = (meta, normalize_editor_df(current_live_df))
+
+            with tcol2:
+                with st.container(border=True):
+                    st.markdown('<div class="nav-eyebrow">Left-Most Alteration &amp; Revision Ledger</div>', unsafe_allow_html=True)
                     edited_alts_df = st.data_editor(
                         st.session_state["base_alterations"],
                         num_rows="dynamic",
-                        use_container_width=True,
+                        width="stretch",
+                        height=320,
                         key=f"alt_editor_{ver}",
                         column_config={
-                            "AltNo": st.column_config.TextColumn("Alt #", width="small"),
+                            "AltNo": st.column_config.TextColumn("Rev #", width="small"),
                             "Date": st.column_config.TextColumn("Date", width="small"),
-                            "Particulars": st.column_config.TextColumn("Particulars", width="large"),
+                            "Particulars": st.column_config.TextColumn("Particulars of Alteration", width="large"),
                             "Sign": st.column_config.TextColumn("Sign", width="small"),
                         },
                     )
                     st.session_state["alterations"] = normalize_alterations_df(edited_alts_df)
+                    st.caption("Entries appear vertically inside the left-most ALTERATION column of every exported sheet.")
 
-            alt_records = extract_clean_alterations(st.session_state["alterations"])
-
-            # Column configuration for clean, fast terminal table editing
-            sym_hint = ", ".join(all_symbol_keys[:8]) if all_symbol_keys else "e.g., CHARGER"
-            editor_col_config = {
-                "RowID": st.column_config.TextColumn("Row", width="small"),
-                "Start": st.column_config.NumberColumn("Start", min_value=1, max_value=99, step=1, format="%d", width="small"),
-                "End": st.column_config.NumberColumn("End", min_value=1, max_value=99, step=1, format="%d", width="small"),
-                "Function": st.column_config.TextColumn("Function", help="Type \\n for 2 stacked lines", width="medium"),
-                "GroupHeader": st.column_config.TextColumn("Group Header", width="medium"),
-                "Looped": st.column_config.CheckboxColumn("Loop", default=False, width="small"),
-                "CableDetail": st.column_config.TextColumn("Cable Detail", width="large"),
-                "Symbol": st.column_config.TextColumn("Symbol", help=f"Available: {sym_hint}", width="small"),
-            }
-
-            is_side_by_side = st.session_state["layout_mode"].startswith("Side-by-Side") and st.session_state["show_preview"]
-
-            if is_side_by_side:
-                ed_col, prev_col = st.columns([1.05, 1.25], gap="medium")
-            else:
-                ed_col = st.container()
-                prev_col = st.container()
-
-            # --- Terminal Editor ---
-            with ed_col:
-                st.markdown(f"#### Terminal Schedule — `{meta.get('LOCATION', '')}` (SH {meta.get('SHEET', '')})")
-                edited_df = st.data_editor(
-                    base_df,
-                    num_rows="dynamic",
-                    use_container_width=True,
-                    height=520 if is_side_by_side else 360,
-                    column_config=editor_col_config,
-                    key=f"editor_{ver}_{selected_idx}",
-                )
-                # Store live edited copy IMMEDIATELY (while keeping base_sheets untouched until sheet switch)
-                st.session_state["sheets"][selected_idx] = (meta, normalize_editor_df(edited_df))
-
-                # Compact Collapsible Validation Report
-                pins_n = int(meta.get("PINS_PER_ROW", 36) or 36)
-                warnings = validate_sequence(edited_df, pins_per_row=pins_n, symbol_library=all_symbols)
-                val_label = (
-                    "✅ Validation: All terminal sequences & symbols OK"
-                    if not warnings
-                    else f"⚠️ Validation: {len(warnings)} warning(s) found"
-                )
-                with st.expander(val_label, expanded=bool(warnings)):
-                    if not warnings:
-                        st.success("No overlaps, sequence gaps, or missing symbols detected.")
-                    else:
-                        for w in warnings:
-                            st.warning(w)
-
-            # --- Live A3 Drawing Preview ---
-            if st.session_state["show_preview"]:
-                with prev_col:
-                    st.markdown("#### Live A3 Preview")
-                    preview_pdf_bytes = generate_ctr_pdf(
-                        [(meta, edited_df)],
-                        all_symbols,
-                        alterations=alt_records,
-                        symbol_placement=st.session_state["symbol_placement"],
-                    )
-
-                    preview_scale = 1.25 if st.session_state["preview_quality"].startswith("Standard") else 2.0
-
-                    if HAS_PYPDFIUM2:
-                        try:
-                            preview_images = render_pdf_preview_images(preview_pdf_bytes, scale=preview_scale)
-                            if not preview_images:
-                                st.info("No preview pages rendered for this sheet.")
-                            else:
-                                page_to_show = 0
-                                if len(preview_images) > 1:
-                                    page_to_show = st.radio(
-                                        "Sheet Page",
-                                        options=list(range(len(preview_images))),
-                                        format_func=lambda p: f"Page {p + 1} / {len(preview_images)}",
-                                        horizontal=True,
-                                        key=f"preview_page_sel_{ver}_{selected_idx}",
-                                    )
-                                st.image(
-                                    preview_images[page_to_show],
-                                    caption=(
-                                        f"SH NO: {meta.get('SHEET', '')} | {meta.get('STATION', '')} — "
-                                        f"Page {page_to_show + 1} of {len(preview_images)}"
-                                    ),
-                                    use_container_width=True,
-                                )
-                        except Exception as exc:
-                            st.error(f"Could not render preview image: {exc}")
-                    else:
-                        st.warning("Add `pypdfium2>=4.25.0` to `requirements.txt` to enable inline preview images.")
-
-                    safe_sh = re.sub(r"[^A-Za-z0-9_-]+", "_", str(meta.get("SHEET", "001"))).strip("_") or "001"
-                    dl1, dl2 = st.columns(2)
-                    with dl1:
-                        st.download_button(
-                            label=f"⬇️ Sheet {meta.get('SHEET', '')} PDF",
-                            data=preview_pdf_bytes,
-                            file_name=f"CTR_Sheet_{safe_sh}_A3.pdf",
-                            mime="application/pdf",
-                            key=f"dl_single_pdf_{ver}_{selected_idx}",
-                            use_container_width=True,
-                        )
-                    with dl2:
-                        if HAS_EZDXF:
-                            single_dxf = generate_ctr_dxf_bytes(
-                                [(meta, edited_df)],
-                                all_symbol_keys,
-                                alterations=alt_records,
-                                symbol_placement=st.session_state["symbol_placement"],
-                            )
-                            st.download_button(
-                                label=f"⬇️ Sheet {meta.get('SHEET', '')} CAD (.DXF)",
-                                data=single_dxf,
-                                file_name=f"CTR_Sheet_{safe_sh}_A3.dxf",
-                                mime="application/dxf",
-                                key=f"dl_single_dxf_{ver}_{selected_idx}",
-                                use_container_width=True,
-                            )
-
-    # --- TAB 2: SYMBOL LIBRARY ---
-    with tab_symbols:
-        st.subheader("Permanent & Session Symbol Library")
-        st.info(
-            "Store permanent PNG/JPG symbols inside a `symbols/` folder in your GitHub repository (next to `app.py`). "
-            "Example: `symbols/CHARGER.png` is used by typing `CHARGER` in the **Symbol** column. "
-            "Multi-position symbols (e.g., 27–28) render cleanly with NO top grouping bracket."
-        )
-
-        with st.expander("➕ Upload Temporary Symbol (Current Session Only)", expanded=not bool(permanent_symbols)):
-            sc1, sc2 = st.columns([1, 1.5])
-            with sc1:
-                sym_keyword = st.text_input("Symbol Name (e.g., CHARGER)")
-            with sc2:
-                sym_file = st.file_uploader("Upload Image (PNG/JPG)", type=["png", "jpg", "jpeg", "webp"])
-            if st.button("Add Symbol for This Session", type="primary") and sym_keyword and sym_file:
-                img = Image.open(sym_file).convert("RGBA")
-                st.session_state["symbols"][sym_keyword.strip().upper()] = img
-                st.success(f"Added session symbol: `{sym_keyword.strip().upper()}`")
-                st.rerun()
-
-        st.markdown(f"#### Permanent Symbols (`symbols/`): {len(permanent_symbols)}")
-        if permanent_symbols:
-            cols = st.columns(6)
-            for idx, (kw, img) in enumerate(permanent_symbols.items()):
-                with cols[idx % 6]:
-                    st.image(img, caption=kw, width=85)
+        # ===================================================================
+        # VIEW 03: SYMBOL REPOSITORY & CAD CONVERTER CONFIGURATION
+        # ===================================================================
         else:
-            st.caption("No permanent symbols found in `./symbols/` yet.")
+            scol1, scol2 = st.columns([1.45, 1.0], gap="medium")
 
-        if st.session_state["symbols"]:
-            st.markdown(f"#### Session Symbols: {len(st.session_state['symbols'])}")
-            cols = st.columns(6)
-            for idx, (kw, img) in enumerate(st.session_state["symbols"].items()):
-                with cols[idx % 6]:
-                    st.image(img, caption=f"{kw} (Session)", width=85)
-
-    # --- TAB 3: EXPORT MULTI-SHEET BOOKLET (PDF / DXF / DWG / EXCEL) ---
-    with tab_export:
-        st.subheader("Export Full Multi-Sheet CTR Booklet")
-        if not st.session_state["sheets"]:
-            st.info("Load an Excel/Text file or sample sheet from the left sidebar first.")
-        else:
-            n_sheets = len(st.session_state["sheets"])
-            alt_records = extract_clean_alterations(st.session_state["alterations"])
-            placement_mode = st.session_state["symbol_placement"]
-
-            st.caption(
-                f"Exporting **{n_sheets}** sheet(s) using your latest live edits | "
-                f"Symbol placement: **{'In place of ARA pins' if placement_mode == 'replace' else 'Above terminal bracket'}** "
-                "(change in left sidebar)."
-            )
-
-            c_pdf, c_dxf, c_dwg, c_xls = st.columns(4)
-
-            with c_pdf:
-                st.markdown("#### 1. A3 PDF")
-                st.caption("Print-ready 420 × 297 mm vector PDF.")
-                if st.button("Generate PDF", type="primary", use_container_width=True):
-                    pdf_bytes = generate_ctr_pdf(
-                        st.session_state["sheets"],
-                        get_combined_symbols(),
-                        alterations=alt_records,
-                        symbol_placement=placement_mode,
+            with scol1:
+                with st.container(border=True):
+                    st.markdown(
+                        f'<div class="nav-eyebrow">Permanent Repository (./symbols/) — {len(permanent_symbols)} Loaded</div>',
+                        unsafe_allow_html=True,
                     )
-                    st.download_button(
-                        label="⬇️ Download PDF",
-                        data=pdf_bytes,
-                        file_name="CTR_Drawings_A3.pdf",
-                        mime="application/pdf",
-                        use_container_width=True,
+                    st.caption(
+                        "Place PNG/JPG symbol assets inside a `symbols/` directory alongside `app.py` in GitHub. "
+                        "Reference by filename stem (e.g., `CHARGER`) in the terminal table's **Symbol** column. "
+                        "Multi-position symbols automatically suppress top grouping brackets."
                     )
+                    if permanent_symbols:
+                        gcols = st.columns(5)
+                        for idx_s, (kw, img) in enumerate(permanent_symbols.items()):
+                            with gcols[idx_s % 5]:
+                                st.image(img, caption=kw, width=82)
+                    else:
+                        st.info("No permanent assets detected in `./symbols/` yet.")
 
-            with c_dxf:
-                st.markdown("#### 2. CAD (.DXF)")
-                st.caption("AutoCAD / LibreCAD layered 1:1 mm vector.")
-                if not HAS_EZDXF:
-                    st.warning("Install `ezdxf>=1.3.0`.")
-                else:
-                    if st.button("Generate DXF", use_container_width=True):
-                        dxf_bytes = generate_ctr_dxf_bytes(
-                            st.session_state["sheets"],
-                            all_symbol_keys,
-                            alterations=alt_records,
-                            symbol_placement=placement_mode,
+                    if st.session_state["symbols"]:
+                        st.markdown(
+                            f'<div class="nav-eyebrow" style="margin-top:12px;">Session-Loaded Symbols ({len(st.session_state["symbols"])})</div>',
+                            unsafe_allow_html=True,
                         )
-                        st.download_button(
-                            label="⬇️ Download DXF",
-                            data=dxf_bytes,
-                            file_name="CTR_Drawings_A3.dxf",
-                            mime="application/dxf",
-                            use_container_width=True,
-                        )
+                        gcols2 = st.columns(5)
+                        for idx_s, (kw, img) in enumerate(st.session_state["symbols"].items()):
+                            with gcols2[idx_s % 5]:
+                                st.image(img, caption=kw, width=82)
 
-            with c_dwg:
-                st.markdown("#### 3. AutoCAD (.DWG)")
-                backend, backend_msg = detect_dwg_backend(st.session_state["odafc_path"])
-                dwg_ver = st.selectbox("DWG Version", ["R2018", "R2013", "R2010", "R2007"], index=0)
-                if backend is not None:
-                    st.caption(f"Ready: `{backend}`")
-                    if st.button("Generate DWG", use_container_width=True):
-                        dwg_bytes, msg = generate_ctr_dwg_bytes(
-                            st.session_state["sheets"],
-                            all_symbol_keys,
-                            alterations=alt_records,
-                            symbol_placement=placement_mode,
-                            dwg_version=dwg_ver,
-                            custom_odafc_path=st.session_state["odafc_path"],
-                        )
-                        if dwg_bytes:
-                            st.download_button(
-                                label="⬇️ Download DWG",
-                                data=dwg_bytes,
-                                file_name="CTR_Drawings_A3.dwg",
-                                mime="application/acad",
-                                use_container_width=True,
-                            )
-                            st.success(msg)
-                        else:
-                            st.error(msg)
-                else:
-                    st.caption("Needs local ODA File Converter or LibreDWG. Use `.DXF` on cloud.")
+            with scol2:
+                with st.container(border=True):
+                    st.markdown('<div class="nav-eyebrow">Upload Session Symbol</div>', unsafe_allow_html=True)
+                    s_kw = st.text_input("Symbol Identifier", placeholder="e.g., CHARGER, CHOKE, FUSE", key="repo_sym_kw")
+                    s_file = st.file_uploader("Graphic File (Transparent PNG recommended)", type=["png", "jpg", "jpeg", "webp"], key="repo_sym_file")
+                    if st.button("Register Symbol", type="primary", width="stretch") and s_kw and s_file:
+                        img = Image.open(s_file).convert("RGBA")
+                        st.session_state["symbols"][s_kw.strip().upper()] = img
+                        st.toast(f"Registered `{s_kw.strip().upper()}`.", icon="✅")
+                        st.rerun()
 
-            with c_xls:
-                st.markdown("#### 4. Edited Excel")
-                st.caption("Save all live table & metadata edits back to `.xlsx`.")
-                if st.button("Prepare Excel", use_container_width=True):
-                    edited_xlsx = build_excel_workbook_bytes(
-                        st.session_state["sheets"],
-                        alterations=alt_records,
+                with st.container(border=True):
+                    st.markdown('<div class="nav-eyebrow">CAD / Binary DWG Engine</div>', unsafe_allow_html=True)
+                    backend_name, backend_msg = detect_dwg_backend(st.session_state["odafc_path"])
+                    st.caption(f"DXF Engine (`ezdxf`): **{'Active' if HAS_EZDXF else 'Not Installed'}**")
+                    st.caption(f"Native DWG Writer (`ezdwg`): **{'Active' if HAS_EZDWG else 'Not Installed'}**")
+                    st.caption(f"Active DWG Backend: **{backend_msg}**")
+
+                    dwg_ver_opts = ["R2000", "R2018"]
+                    cur_dv = st.session_state["dwg_version"]
+                    st.session_state["dwg_version"] = st.selectbox(
+                        "Target Binary DWG Version",
+                        options=dwg_ver_opts,
+                        index=dwg_ver_opts.index(cur_dv) if cur_dv in dwg_ver_opts else 0,
+                        format_func=lambda v: "AutoCAD R2000 / AC1015 (Recommended)" if v == "R2000" else "AutoCAD R2018 / AC1032",
+                        key="v3_dwg_ver_sel",
                     )
-                    st.download_button(
-                        label="⬇️ Download .xlsx",
-                        data=edited_xlsx,
-                        file_name="CTR_Edited_Workbook.xlsx",
-                        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                        use_container_width=True,
+                    st.session_state["odafc_path"] = st.text_input(
+                        "Local ODA File Converter Path (Optional Override)",
+                        value=st.session_state["odafc_path"],
+                        placeholder=r"C:\Program Files\ODA\ODAFileConverter\ODAFileConverter.exe",
                     )
-
-            with st.expander("⚙️ Advanced: Local ODA File Converter Path (for 1-click .DWG on PC)", expanded=False):
-                st.session_state["odafc_path"] = st.text_input(
-                    "ODAFileConverter executable path (leave blank to auto-detect)",
-                    value=st.session_state["odafc_path"],
-                    placeholder=r"C:\Program Files\ODA\ODAFileConverter\ODAFileConverter.exe",
-                )
 
 
 if __name__ == "__main__":
